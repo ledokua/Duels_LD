@@ -642,6 +642,8 @@ public class DuelManager {
             if (duel.isCountdown()) {
                 maybeEnforceCountdownFreeze(duel, p1);
                 maybeEnforceCountdownFreeze(duel, p2);
+                silenceForCountdown(duel, p1);
+                silenceForCountdown(duel, p2);
                 p1.setDeltaMovement(0, 0, 0);
                 p2.setDeltaMovement(0, 0, 0);
                 p1.hurtMarked = true;
@@ -655,6 +657,8 @@ public class DuelManager {
                     if (duel.getCountdownSeconds() <= 0) {
                         duel.setCountdown(false);
                         duel.setStartTime(currentTime);
+                        endCountdownSilence(p1);
+                        endCountdownSilence(p2);
                         duel.getBossBar().setName(Component.translatable("duels_ld.duel.started"));
                         duel.getBossBar().setColor(BossEvent.BossBarColor.BLUE);
                         // Entities load a few ticks after their chunk: sweep again as the fight begins.
@@ -1301,6 +1305,7 @@ public class DuelManager {
                         continue;
                     }
                     maybeEnforceCountdownFreeze(duel, player);
+                    silenceForCountdown(duel, player);
                     player.setDeltaMovement(0, 0, 0);
                     player.hurtMarked = true;
                 }
@@ -1318,6 +1323,7 @@ public class DuelManager {
                         for (UUID playerId : duel.allPlayers()) {
                             ServerPlayer player = server.getPlayerList().getPlayer(playerId);
                             if (player != null) {
+                                endCountdownSilence(player);
                                 player.sendSystemMessage(Component.translatable("duels_ld.duel.fight"));
                             }
                         }
@@ -1460,6 +1466,26 @@ public class DuelManager {
             duel.setLastHealth(playerId, current);
             enforceEffectBlacklist(player);
         }
+    }
+
+    /**
+     * No spells during the countdown: a spell cast at "3" landed exactly as the fight began. Spell Engine Expansion_LD's
+     * Silence effect blocks casting (looked up by id; nothing happens without it). Lasts to the end of the countdown.
+     */
+    private static final net.minecraft.resources.ResourceLocation SILENCE =
+            net.minecraft.resources.ResourceLocation.fromNamespaceAndPath("spell_engine_expansion_ld", "silence");
+
+    private static void silenceForCountdown(ActiveMatch duel, ServerPlayer player) {
+        var silence = net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT.getHolder(SILENCE);
+        if (silence.isEmpty() || player.hasEffect(silence.get())) {
+            return;
+        }
+        int ticksLeft = duel.getCountdownSeconds() * 20 - duel.getCountdownTicks() + 2;
+        player.addEffect(new net.minecraft.world.effect.MobEffectInstance(silence.get(), Math.max(ticksLeft, 2), 0, false, false, true));
+    }
+
+    private static void endCountdownSilence(ServerPlayer player) {
+        net.minecraft.core.registries.BuiltInRegistries.MOB_EFFECT.getHolder(SILENCE).ifPresent(player::removeEffect);
     }
 
     private static void maybeEnforceCountdownFreeze(ActiveDuel duel, ServerPlayer player) {
