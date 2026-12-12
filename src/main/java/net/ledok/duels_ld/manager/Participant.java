@@ -18,4 +18,13 @@ public class Participant {
     Vec3 freezePosition;
     boolean eliminated;
     Long disconnectedAt; // null when connected
+    /** Damage this player dealt to / took from the other fighters during the fight (balance log). */
+    float damageDealt;
+    float damageTaken;
+    /** Ranked rental: the picked kit and spells (null: none yet), and the kit lent at the fight start ("" = none). */
+    String rentalKit;
+    java.util.List<String> rentalSpells = java.util.List.of();
+    String lentKit = "";
+    /** Health when the player disconnected mid-match (NaN: none); a reconnect puts it back. */
+    float healthAtDisconnect = Float.NaN;
 }

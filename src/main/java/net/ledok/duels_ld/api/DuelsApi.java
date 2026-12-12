@@ -104,8 +104,23 @@ public final class DuelsApi {
      * One finished match from a player's point of view. Names are as they were at the time.
      * {@code ratingBefore == ratingAfter} for unranked matches.
      */
+    /**
+     * @param loadout   the rental build kit id the player fought with ("" = their own gear; 1.8.0+)
+     * @param combatLog the Arenas_LD combat record of the fight ("" = none; 1.9.0+). Open it with
+     *                  {@link #openCombatLog(ServerPlayer, String)}.
+     */
     public record MatchRecord(long endedAtMillis, Mode mode, Result result, int ratingBefore, int ratingAfter,
-                              List<String> teammates, List<String> opponents, long durationMillis) {
+                              List<String> teammates, List<String> opponents, long durationMillis, String loadout,
+                              String combatLog) {
+        public MatchRecord(long endedAtMillis, Mode mode, Result result, int ratingBefore, int ratingAfter,
+                           List<String> teammates, List<String> opponents, long durationMillis, String loadout) {
+            this(endedAtMillis, mode, result, ratingBefore, ratingAfter, teammates, opponents, durationMillis, loadout, "");
+        }
+
+        public MatchRecord(long endedAtMillis, Mode mode, Result result, int ratingBefore, int ratingAfter,
+                           List<String> teammates, List<String> opponents, long durationMillis) {
+            this(endedAtMillis, mode, result, ratingBefore, ratingAfter, teammates, opponents, durationMillis, "", "");
+        }
     }
 
     public interface Listener {
@@ -195,6 +210,23 @@ public final class DuelsApi {
     /** Newest first; at most {@value MatchHistoryStore#MAX_PER_PLAYER} are kept per player. */
     public static List<MatchRecord> history(MinecraftServer server, UUID player, int limit) {
         return MatchHistoryStore.get(server).history(player, limit);
+    }
+
+    // ── Combat log ─────────────────────────────────────────────────────────
+
+    /** Whether fights are recorded (Arenas_LD with the combat-session API is installed). */
+    public static boolean combatLogAvailable() {
+        return net.ledok.duels_ld.integration.ArenasBridge.isAvailable();
+    }
+
+    /**
+     * Opens a fight's combat record ({@link MatchRecord#combatLog()}) on the viewer's screen: the Damage / Healing /
+     * Timeline view. Fighters may open their own matches, staff (permission level 2) any.
+     *
+     * @return false when there's no combat log or the record isn't there (or isn't the viewer's)
+     */
+    public static boolean openCombatLog(ServerPlayer viewer, String recordId) {
+        return net.ledok.duels_ld.manager.DuelCombatLog.open(viewer, recordId);
     }
 
     // ── Wager duels ────────────────────────────────────────────────────────

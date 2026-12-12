@@ -73,6 +73,21 @@ dependencies {
             include: ["Eden_LD-*.jar"],
             exclude: ["*sources.jar"]
     )
+    // Arenas_LD (optional, 4.42.0+): the combat log for duel fights. Compiled against, never bundled; reached only
+    // through integration/ArenasBridge. Not on the dev runtime by default (it needs many mods); drop it into
+    // libs/devrun/ with its dependencies to test the combat log in dev.
+    modCompileOnly fileTree(
+            dir: "${project.projectDir}/libs",
+            include: ["arenas_ld-fabric-*.jar"],
+            exclude: ["*sources.jar"]
+    )
+    // Candies_LD (optional, 0.1.2+): CandiesApi snapshot/restore of the candies' AHP pool for the ranked buff stash.
+    // Compiled against, never bundled; reached only through integration/CandiesBridge.
+    modCompileOnly fileTree(
+            dir: "${project.projectDir}/libs",
+            include: ["Candies_LD-fabric-*.jar"],
+            exclude: ["*sources.jar"]
+    )
     // Optional extra mods for dev runs only (never bundled), e.g. Spell Engine + Wizards to test
     // the arena cleanup with real spell summons. Drop jars into libs/devrun/ (git-ignored).
     modLocalRuntime fileTree(dir: "${project.projectDir}/libs/devrun", include: ["*.jar"])

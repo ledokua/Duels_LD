@@ -121,6 +121,74 @@ public final class EdenBridge {
         }
     }
 
+    // ── Rental builds (ranked duels; Eden 1.3.120+) ─────────────────────────
+
+    /** A rental pick: a preset kit id and the spells for its book. */
+    public record Pick(String kitId, List<String> spells) {
+    }
+
+    private static final boolean RENTAL = AVAILABLE && hasClass("net.ledok.eden_ld.api.rental.EdenRentalApi$PickerRequest");
+
+    private static boolean hasClass(String name) {
+        try {
+            Class.forName(name, false, EdenBridge.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException | LinkageError e) {
+            return false;
+        }
+    }
+
+    /** Whether Eden can lend rental builds and show its picker (Eden 1.3.120+). */
+    public static boolean rentalAvailable() {
+        return RENTAL;
+    }
+
+    /** The kit ids offered at this level; empty without Eden rental. */
+    public static List<String> rentalPresets(int level) {
+        return RENTAL ? Impl.presets(level) : List.of();
+    }
+
+    /**
+     * Opens Eden's rental picker. {@code onPick} gets each validated pick, {@code onClose} runs when the player
+     * closes it without picking. False when it couldn't open.
+     */
+    public static boolean openRentalPicker(ServerPlayer player, int level, net.minecraft.network.chat.Component title,
+                                           net.minecraft.network.chat.Component subtitle, @org.jetbrains.annotations.Nullable Pick current,
+                                           long deadlineMs, java.util.function.Consumer<Pick> onPick, Runnable onClose) {
+        return RENTAL && player != null && Impl.open(player, level, title, subtitle, current, deadlineMs, onPick, onClose);
+    }
+
+    public static void closeRentalPicker(ServerPlayer player) {
+        if (RENTAL && player != null) {
+            Impl.close(player);
+        }
+    }
+
+    /** The preset recommended for the player's skill-tree class, with its spells; null without presets. */
+    public static @org.jetbrains.annotations.Nullable Pick recommendedRental(ServerPlayer player, int level) {
+        return RENTAL ? Impl.recommended(player, level) : null;
+    }
+
+    /** Lends the pick for the session; false (nothing changed) when Eden refused. */
+    public static boolean beginRental(ServerPlayer player, String session, Pick pick) {
+        return RENTAL && Impl.begin(player, session, pick);
+    }
+
+    /** Ends the player's rental, now or (offline) at their next login. */
+    public static void endRental(MinecraftServer server, UUID player) {
+        if (RENTAL) {
+            Impl.end(server, player);
+        }
+    }
+
+    public static String rentalClass(String kitId) {
+        return RENTAL ? Impl.classOf(kitId) : "";
+    }
+
+    public static int rentalLevel(String kitId) {
+        return RENTAL ? Impl.kitLevel(kitId) : -1;
+    }
+
     private static final class Impl {
         static Optional<Party> getParty(MinecraftServer server, UUID player) {
             return EdenPartyApi.getParty(server, player)
@@ -141,6 +209,45 @@ public final class EdenBridge {
 
         static long report(MinecraftServer server, UUID reporter, String reference, String text, List<String> log) {
             return net.ledok.eden_ld.api.hub.EdenModerationApi.report(server, reporter, "duels_ld:wager", reference, text, log);
+        }
+
+        static List<String> presets(int level) {
+            return net.ledok.eden_ld.api.rental.EdenRentalApi.presets(level);
+        }
+
+        static boolean open(ServerPlayer player, int level, net.minecraft.network.chat.Component title,
+                            net.minecraft.network.chat.Component subtitle, Pick current, long deadlineMs,
+                            java.util.function.Consumer<Pick> onPick, Runnable onClose) {
+            var api = new net.ledok.eden_ld.api.rental.EdenRentalApi.PickerRequest(level, title, subtitle,
+                current == null ? null : new net.ledok.eden_ld.api.rental.EdenRentalApi.Pick(current.kitId(), current.spells()),
+                deadlineMs, pick -> onPick.accept(new Pick(pick.kitId(), pick.spells())), onClose);
+            return net.ledok.eden_ld.api.rental.EdenRentalApi.openPicker(player, api);
+        }
+
+        static void close(ServerPlayer player) {
+            net.ledok.eden_ld.api.rental.EdenRentalApi.closePicker(player);
+        }
+
+        static Pick recommended(ServerPlayer player, int level) {
+            var pick = net.ledok.eden_ld.api.rental.EdenRentalApi.recommended(player, level);
+            return pick == null ? null : new Pick(pick.kitId(), pick.spells());
+        }
+
+        static boolean begin(ServerPlayer player, String session, Pick pick) {
+            return net.ledok.eden_ld.api.rental.EdenRentalApi.begin(player, session,
+                new net.ledok.eden_ld.api.rental.EdenRentalApi.Pick(pick.kitId(), pick.spells()));
+        }
+
+        static void end(MinecraftServer server, UUID player) {
+            net.ledok.eden_ld.api.rental.EdenRentalApi.end(server, player);
+        }
+
+        static String classOf(String kitId) {
+            return net.ledok.eden_ld.api.rental.EdenRentalApi.classOf(kitId);
+        }
+
+        static int kitLevel(String kitId) {
+            return net.ledok.eden_ld.api.rental.EdenRentalApi.kitLevel(kitId);
         }
 
         static void listen(BiConsumer<UUID, UUID> listener) {

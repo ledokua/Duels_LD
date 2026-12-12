@@ -360,6 +360,10 @@ public class MatchmakingManager {
         // then apply the two out-of-bounds penalty fields that the GUI does edit.
         config.battle = current.battle;
         config.rewards = current.rewards;
+        config.rankedRental = current.rankedRental;
+        config.combatLog = current.combatLog;
+        config.rankedLevelSync = current.rankedLevelSync;
+        config.buffStash = current.buffStash;
         config.battle.outOfBoundsDamagePercent = oobDamage;
         config.battle.outOfBoundsPointPenaltyPercent = oobPoints;
         config.battle.extraHealth = extraHealth;

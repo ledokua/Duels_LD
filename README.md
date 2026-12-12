@@ -30,6 +30,37 @@ Fabric (1.21.1) mod that adds matchmade PvP battles in arenas: 1v1/2v2 queues, E
 7. Points system: offense (damage), defense (blocked), support (healing), and a kill bonus — all weighted in config.
 8. Disconnect grace: a disconnected player has a configurable window to reconnect before forfeiting (the timer pauses meanwhile).
 
+### Ranked on rental builds (1.8.0, needs Eden_LD 1.3.120+)
+1. Ranked 1v1 and 2v2 fights use rental builds. Casual and wager duels keep the player's own gear.
+2. After the teleport, fighters stay frozen while Eden's rental picker opens. Each picks a preset (class and spells) from Kits_LD's kits `falleneden:rental/<level>/<preset>`.
+   - The level is fixed: `rankedRental.level`, 25.
+   - The time to pick is `rankedRental.pickSeconds`, 30.
+   - A player who closes the picker can reopen it with `/duel pick`.
+3. When everyone has picked, or time is up, Eden lends each fighter their build and puts their own items aside. Whoever didn't pick gets the preset recommended for their skill-tree class. Then the countdown runs.
+4. Every end gives the items back: win, draw, forfeit, server stop. Offline players get them at their next login.
+5. If a build can't be handed out, the match is cancelled with no result.
+6. Results record the loadout: `DuelsApi.MatchRecord.loadout`, plus one line per match in `<world>/duels_ld/rental_results.jsonl` with kit, class, spells and damage dealt/taken per fighter.
+7. Without Eden rental, or with no presets at the level, ranked fights use the players' own gear.
+
+### Ranked fairness (1.10.0)
+1. **Level sync:** ranked fighters count as level 25 for max health (`rankedLevelSync`).
+   - The skill tree's +2 max HP per node is evened out to `level × healthPerSkillPoint` by a temporary modifier, from the teleport to the match end.
+   - A reconnect within the grace puts it back. Other skill stats stay the player's own.
+2. **Buff stash:** in ranked fights, buffs are put aside, not deleted (`buffStash`; `modes` default `ranked_1v1`, `ranked_2v2`).
+   - When the fight starts, every effect is stored with its remaining time and removed, infinite candy buffs included. Only `keepEffects` stay.
+   - Absorption and Candies_LD's candy hearts (AHP) are stored too.
+   - When the match ends, whatever the result, the fight's buffs are cleared and the stored ones come back.
+   - Players who were offline get them at their next login.
+
+### Combat log (1.9.0, needs Arenas_LD with the combat-session API)
+1. Fights are recorded by Arenas_LD's combat log, the same recorder its dungeon runs use. It records hits (raw → applied, and what blocked them), spell casts, effects, gear swaps and deaths for every fighter.
+2. Recording starts when the countdown ends and stops when the match ends, before anyone is restored.
+3. After the match every fighter gets a **[Fight details]** chat link (`/duel log <record>`). It opens Arenas' details screen with the Damage, Healing and Timeline tabs, with all fighters on one timeline.
+4. The record id is kept in `DuelsApi.MatchRecord.combatLog`. Open it with `DuelsApi.openCombatLog(viewer, id)`. Fighters see their own matches; staff see any.
+5. Ranked rental matches also take their totals into `rental_results.jsonl`: damage dealt and taken, healed, top hit and kills.
+6. Cancelled matches and server stops store nothing. Without Arenas nothing is recorded.
+7. Config: `combatLog.enabled`, and `combatLog.casual` / `combatLog.wager` for the unranked kinds. Ranked is always recorded while enabled.
+
 ### Parties (via Eden_LD)
 1. Parties are Eden_LD's: players form them in Eden's hub (F4). Duels has no party commands of its own.
 2. Only the party leader can queue for 2v2, and the party must have exactly 2 members. Members are notified.
@@ -73,9 +104,11 @@ refunds them. The stakes sit in a crash-safe duel bank, and every number is in
 2. `/duel leaderboard 1v1|2v2` — show the Elo top 10.
 3. `/duel queue 1v1|2v2` — join a matchmaking queue.
 4. `/duel leavequeue` — leave all queues.
-5. `/duel admingui` — open the matchmaking admin GUI. *(op)*
-6. `/duel reload` — reload the config from disk. *(op)*
-7. `/duel arena ...` — arena management *(op)*, see below.
+5. `/duel pick` — reopen the rental build picker during a ranked match's pick phase.
+6. `/duel log <record>` — open a fight's combat log; the [Fight details] chat link runs it.
+7. `/duel admingui` — open the matchmaking admin GUI. *(op)*
+8. `/duel reload` — reload the config from disk. *(op)*
+9. `/duel arena ...` — arena management *(op)*, see below.
 
 ## Arena Commands *(op)*
 
@@ -102,7 +135,7 @@ Persistence uses Minecraft's SavedData, stored under the world folder:
 5. `world/data/duels_ld/rewards.dat` — daily reward tallies.
 6. `config/duels_ld/matchmaking_config.json` — config (JSON; `/duel reload` re-reads it).
 
-The config is grouped into sections: match formats (`oneVOne`, `twoVTwo`), `battle` (countdown, reconnect grace, heal-at-start, in-battle game mode, item blacklist, post-match teleport guard), rating/matchmaking (`elo`, MMR range), scoring `weights`, and `rewards` (amounts, quality ramp, daily caps, anti-farm).
+The config is grouped into sections: match formats (`oneVOne`, `twoVTwo`), `rankedRental` (`enabled`, `level`, `pickSeconds`), `combatLog` (`enabled`, `casual`, `wager`), `rankedLevelSync` (`enabled`, `level`, `healthPerSkillPoint`), `buffStash` (`enabled`, `modes`, `keepEffects`), `battle` (countdown, reconnect grace, heal-at-start, in-battle game mode, item blacklist, post-match teleport guard), rating/matchmaking (`elo`, MMR range), scoring `weights`, and `rewards` (amounts, quality ramp, daily caps, anti-farm).
 
 The `battle.arenaItemBlacklist` blocks listed items from being used during a match (and for `itemBlacklistGraceSeconds` after). Entries are item ids (e.g. `minecraft:ender_pearl`) or item tags prefixed with `#`. The `battle.arenaEffectBlacklist` strips listed potion/mob effects from players every tick during a match — entries are effect ids (e.g. `galosphere:astral`). A delayed teleport (e.g. an ender pearl thrown right before the match ends) that would pull a player back into the arena is undone for `postMatchTeleportGuardSeconds` after the match.
 
@@ -131,7 +164,9 @@ All placeholders use namespace `duels_ld`.
 1. **VectorLib** — required for the GUI screens; bundled inside the jar (jar-in-jar), nothing to install.
 2. **Economy_LD** — optional; enables currency rewards.
 3. **Eden_LD** — optional; provides parties for the 2v2 queue. Without it, 2v2 is solo-queue only.
-4. **Placeholder API** — optional; enables the placeholders above (HoloDisplays suggested for holograms).
+4. **Candies_LD** — optional (0.1.2+); its candy hearts (AHP) are put aside with the other buffs in ranked fights.
+5. **Arenas_LD** — optional; records fights for the combat log (needs the combat-session API).
+6. **Placeholder API** — optional; enables the placeholders above (HoloDisplays suggested for holograms).
 
 ## Notes
 

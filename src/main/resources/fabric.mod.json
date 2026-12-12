@@ -34,6 +34,8 @@
     "holodisplays": "*",
     "placeholder-api": "*",
     "economy_ld": "*",
-    "eden_ld": "*"
+    "eden_ld": "*",
+    "arenas_ld": "*",
+    "candies_ld": "*"
   }
 }

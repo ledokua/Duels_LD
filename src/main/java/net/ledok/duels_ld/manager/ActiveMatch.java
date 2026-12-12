@@ -30,6 +30,17 @@ public abstract class ActiveMatch {
     private int wagerNumber;
     private long pausedMs = 0L;
     private long lastTickMs = 0L;
+    /** Ranked rental pick phase (before the countdown): when it ends, 0 when there is none (any more). */
+    private long pickEndsAt;
+    /** The rental session id of this match ("duels:<id>"), null when nobody rents. */
+    private String rentalSession;
+    /** Short random id of this match; keys the rental session and the combat log ("duels:<id>"). */
+    private final String matchId = UUID.randomUUID().toString().substring(0, 8);
+    /** The Arenas combat-log session while the fight is recorded, else null ({@link DuelCombatLog}). */
+    private Object combatLog;
+    /** The stored combat record once the fight ended ("" = none), and each fighter's totals from it. */
+    private String combatRecord = "";
+    private Map<UUID, net.ledok.duels_ld.integration.ArenasBridge.Summary> combatSummaries = Map.of();
 
     protected ActiveMatch(DuelSettings settings) {
         this.settings = settings;
@@ -76,6 +87,28 @@ public abstract class ActiveMatch {
     public int getWagerNumber() { return wagerNumber; }
     public void setWagerNumber(int wagerNumber) { this.wagerNumber = wagerNumber; }
     public boolean isWager() { return wagerNumber > 0; }
+
+    public boolean isPickPhase() { return pickEndsAt > 0L; }
+    public long getPickEndsAt() { return pickEndsAt; }
+    public void setPickEndsAt(long pickEndsAt) { this.pickEndsAt = pickEndsAt; }
+    public String getRentalSession() { return rentalSession; }
+    public void setRentalSession(String rentalSession) { this.rentalSession = rentalSession; }
+
+    public String getMatchId() { return matchId; }
+    public Object getCombatLog() { return combatLog; }
+    public void setCombatLog(Object combatLog) { this.combatLog = combatLog; }
+    public String getCombatRecord() { return combatRecord; }
+    public Map<UUID, net.ledok.duels_ld.integration.ArenasBridge.Summary> getCombatSummaries() { return combatSummaries; }
+    public void setCombatResult(String record, Map<UUID, net.ledok.duels_ld.integration.ArenasBridge.Summary> summaries) {
+        this.combatRecord = record == null ? "" : record;
+        this.combatSummaries = summaries == null ? Map.of() : Map.copyOf(summaries);
+    }
+
+    /** The player's team: 1 or 2 (0 when not in this match). */
+    public int getTeamOf(UUID player) {
+        Participant p = participants.get(player);
+        return p == null ? 0 : p.team;
+    }
 
     public long getPausedMs() { return pausedMs; }
     public void addPausedMs(long delta) { pausedMs += delta; }
@@ -131,6 +164,40 @@ public abstract class ActiveMatch {
         return p == null ? null : p.freezePosition;
     }
 
+    public void addDamage(UUID attacker, UUID target, float amount) {
+        participant(attacker).damageDealt += amount;
+        participant(target).damageTaken += amount;
+    }
+    public float getDamageDealt(UUID player) {
+        Participant p = participants.get(player);
+        return p == null ? 0f : p.damageDealt;
+    }
+    public float getDamageTaken(UUID player) {
+        Participant p = participants.get(player);
+        return p == null ? 0f : p.damageTaken;
+    }
+
+    /** The player's rental pick so far: kit id or null. */
+    public String getRentalKit(UUID player) {
+        Participant p = participants.get(player);
+        return p == null ? null : p.rentalKit;
+    }
+    public java.util.List<String> getRentalSpells(UUID player) {
+        Participant p = participants.get(player);
+        return p == null ? java.util.List.of() : p.rentalSpells;
+    }
+    public void setRentalPick(UUID player, String kit, java.util.List<String> spells) {
+        Participant p = participant(player);
+        p.rentalKit = kit;
+        p.rentalSpells = java.util.List.copyOf(spells);
+    }
+    /** The kit lent for the fight ("" = own gear). */
+    public String getLentKit(UUID player) {
+        Participant p = participants.get(player);
+        return p == null ? "" : p.lentKit;
+    }
+    public void setLentKit(UUID player, String kit) { participant(player).lentKit = kit; }
+
     public void markDisconnected(UUID player, long now) {
         Participant p = participant(player);
         if (p.disconnectedAt == null) {
@@ -138,6 +205,17 @@ public abstract class ActiveMatch {
         }
     }
     public void clearDisconnected(UUID player) { participant(player).disconnectedAt = null; }
+    public void setHealthAtDisconnect(UUID player, float health) { participant(player).healthAtDisconnect = health; }
+    /** Health when the player last disconnected mid-match, NaN when unknown; reading clears it. */
+    public float takeHealthAtDisconnect(UUID player) {
+        Participant p = participants.get(player);
+        if (p == null) {
+            return Float.NaN;
+        }
+        float health = p.healthAtDisconnect;
+        p.healthAtDisconnect = Float.NaN;
+        return health;
+    }
     public Long getDisconnectedAt(UUID player) {
         Participant p = participants.get(player);
         return p == null ? null : p.disconnectedAt;

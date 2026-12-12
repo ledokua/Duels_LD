@@ -85,6 +85,16 @@ public class MatchmakingConfigManager {
         // ── Battle behavior ─────────────────────────────────────────────
         public BattleConfig battle = new BattleConfig();
 
+        // ── Ranked rental builds (needs Eden_LD 1.3.120+) ───────────────
+        public RankedRentalConfig rankedRental = new RankedRentalConfig();
+
+        // ── Ranked fairness: skill-tree HP synced, pre-fight buffs put aside ──
+        public RankedLevelSyncConfig rankedLevelSync = new RankedLevelSyncConfig();
+        public BuffStashConfig buffStash = new BuffStashConfig();
+
+        // ── Combat log (needs Arenas_LD with the combat-session API) ──
+        public CombatLogConfig combatLog = new CombatLogConfig();
+
         // ── Rating & matchmaking ────────────────────────────────────────
         public EloSettings elo = new EloSettings(32, 1000);
         public int mmrRangeStart = 100;
@@ -99,6 +109,62 @@ public class MatchmakingConfigManager {
         public static MatchmakingConfig defaults() {
             return new MatchmakingConfig();
         }
+    }
+
+    /**
+     * Ranked 1v1 and 2v2 fights use rental builds (LeDok 2026-11-09): before the countdown each fighter picks a
+     * preset class loadout (Kits_LD kits {@code falleneden:rental/<level>/<preset>}, lent through Eden_LD) that
+     * replaces their own gear for the fight. Casual and wager duels keep the player's own gear.
+     */
+    public static class RankedRentalConfig {
+        // False: ranked fights use the players' own gear.
+        public boolean enabled = true;
+        // The kit level every ranked fighter gets, whatever their own level (LeDok 2026-11-18: 25).
+        public int level = 25;
+        // Seconds to pick before the countdown; whoever hasn't picked gets the preset of their skill-tree class.
+        public int pickSeconds = 30;
+    }
+
+    /**
+     * Ranked fighters count as one player level (LeDok 2026-11-19): the max health the skill tree gives (Pufferfish's
+     * Skills nodes, +2 each) is evened out to {@code level × healthPerSkillPoint} for the match, by a temporary modifier
+     * that every end path removes. Other node stats stay the player's own.
+     */
+    public static class RankedLevelSyncConfig {
+        // False: max health follows each player's own skill tree.
+        public boolean enabled = true;
+        // The level every ranked fighter counts as (LeDok 2026-11-19: 25).
+        public int level = 25;
+        // Max health per skill-tree point (Fallen Eden's nodes give +2).
+        public double healthPerSkillPoint = 2.0;
+    }
+
+    /**
+     * Pre-fight buffs are put aside, not deleted (LeDok 2026-11-19): when the fight starts each fighter's mob effects
+     * (with their remaining time), absorption and Candies_LD's artificial HP are stored and cleared; when the match
+     * ends, whatever the result, the fight's effects are cleared and the stored ones come back with the time they had.
+     * Stored in {@code duels_ld/buffs}, so a crash or logout gives them back at the next login.
+     */
+    public static class BuffStashConfig {
+        public boolean enabled = true;
+        // Match kinds: ranked_1v1, ranked_2v2, casual_1v1, casual_2v2, wager.
+        public java.util.List<String> modes = new java.util.ArrayList<>(java.util.List.of("ranked_1v1", "ranked_2v2"));
+        // Effect ids that stay on the player through the fight. Everything else goes aside, infinite effects too
+        // (candy buffs such as candies_ld:rainbow_shield last until death).
+        public java.util.List<String> keepEffects = new java.util.ArrayList<>();
+    }
+
+    /**
+     * Fights are recorded by Arenas_LD's combat log (LeDok 2026-11-18): hits, spells, effects, gear swaps and deaths,
+     * opened afterwards in the Damage / Healing / Timeline screen. Without Arenas nothing is recorded.
+     */
+    public static class CombatLogConfig {
+        // False: no fight is recorded.
+        public boolean enabled = true;
+        // Also record casual duels (ranked fights are always recorded while enabled).
+        public boolean casual = true;
+        // Also record wager duels.
+        public boolean wager = true;
     }
 
     /** Per-battle behavior. */

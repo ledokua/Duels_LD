@@ -37,7 +37,9 @@ public class MatchHistoryStore extends SavedData {
         Codec.INT.fieldOf("after").forGetter(DuelsApi.MatchRecord::ratingAfter),
         Codec.STRING.listOf().optionalFieldOf("team", List.of()).forGetter(DuelsApi.MatchRecord::teammates),
         Codec.STRING.listOf().optionalFieldOf("opponents", List.of()).forGetter(DuelsApi.MatchRecord::opponents),
-        Codec.LONG.optionalFieldOf("duration", 0L).forGetter(DuelsApi.MatchRecord::durationMillis)
+        Codec.LONG.optionalFieldOf("duration", 0L).forGetter(DuelsApi.MatchRecord::durationMillis),
+        Codec.STRING.optionalFieldOf("loadout", "").forGetter(DuelsApi.MatchRecord::loadout),
+        Codec.STRING.optionalFieldOf("combat_log", "").forGetter(DuelsApi.MatchRecord::combatLog)
     ).apply(i, DuelsApi.MatchRecord::new));
     private static final Codec<Map<UUID, List<DuelsApi.MatchRecord>>> CODEC =
         Codec.unboundedMap(UUIDUtil.STRING_CODEC, RECORD_CODEC.listOf());

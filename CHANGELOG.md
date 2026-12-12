@@ -1,5 +1,76 @@
 # Changelog
 
+## 1.10.0: ranked fairness: level sync and buff stash
+
+LeDok's decisions of 2026-11-19. Briefs: `Issues/2026-11-19-ranked-level-sync-FOR-DUELS.md` and
+`Issues/2026-11-19-duel-buffs-suspend-FOR-DUELS.md`.
+
+- **Level sync (`rankedLevelSync`):**
+  - Ranked fighters count as level 25 for max health.
+  - Fallen Eden's skill nodes give +2 max HP each (Pufferfish's Skills modifiers `puffish_skills:*`). A transient
+    `duels_ld:ranked_level_sync` modifier evens that out to `level × healthPerSkillPoint` (50) from the teleport to
+    the end.
+  - Fighters are healed to the new max.
+  - Every end path removes it. Being transient, it also disappears after a crash or relog. A reconnect within the
+    grace puts it back, along with the health the player had when they left.
+  - Other node stats stay the player's own.
+- **Buff stash (`buffStash`, ranked 1v1/2v2 by default):**
+  - When the fight starts, after the rental pick, each fighter's mob effects are stored with their remaining time and
+    removed. That includes infinite candy buffs such as `candies_ld:rainbow_shield`; only `keepEffects` stay.
+    Absorption and Candies_LD's AHP pool (`CandiesApi`, Candies_LD 0.1.2+) are stored too.
+  - Fighters get a chat line when their buffs go aside.
+  - At every end (win, draw, forfeit, cancel, server stop), the fight's effects, absorption and AHP are cleared and
+    the stash comes back.
+  - The stash is world data (`duels_ld/buffs`), so offline players get it at their next login.
+- `integration/CandiesBridge`: Candies_LD is a soft dependency.
+- Reconnecting in the middle of a match keeps the health the player had when they left. Loading used to clamp it to
+  the unsynced max.
+
+## 1.9.0: duel combat log (live 2026-11-19)
+
+LeDok 2026-11-18 (option D): fights are recorded by Arenas_LD's combat log, the same recorder its dungeon runs use.
+Duels reaches it through `integration/ArenasBridge`; the API itself is being added by the Arenas_LD session.
+
+- `ArenasBridge`: a soft bridge that is on only when the installed Arenas has the combat-session API. It has start,
+  rejoin, end (record id plus per-fighter totals), cancel and openDetails.
+- `DuelCombatLog`:
+  - Recording starts when the countdown ends (after the rental pick and lend) and stops at the match end, before the
+    cleanup and restore.
+  - Cancelled matches and server stops store nothing. A reconnect within the grace rejoins.
+  - Every fighter gets a [Fight details] chat link (`/duel log <record>`).
+- `DuelsApi.MatchRecord.combatLog` (history field `combat_log`), `DuelsApi.combatLogAvailable()`,
+  `DuelsApi.openCombatLog(viewer, id)`.
+- `rental_results.jsonl` takes damage dealt and taken from the combat log when there is one, plus healed, top hit,
+  kills and the record id.
+- Config `combatLog` (`enabled`, `casual`, `wager`).
+- Fix: saving the admin GUI reset `rankedRental` (1.8.0) to its defaults; it and `combatLog` are kept now.
+
+## 1.8.0 — ranked duels on rental builds
+
+LeDok's design, agreed 2026-11-09, with the level and timing decided 2026-11-18. Needs Eden_LD 1.3.120+, which has
+the shared rental picker. Plan: `docs/PLAN-ranked-rental.md`.
+
+- **Ranked 1v1 and 2v2 always use rental builds.** Casual and wager duels keep the player's own gear. Ratings are not
+  reset.
+- **Pick phase before the countdown.** After the teleport, fighters stay frozen, silenced and unhittable, and Eden's
+  rental picker opens.
+  - Everyone gets the level-25 presets (`rankedRental.level`) and 30 s to pick (`rankedRental.pickSeconds`).
+  - The bossbar counts down. The phase ends early once everyone has picked.
+  - Closing the picker prints a chat link; `/duel pick` reopens it.
+  - Whoever didn't pick gets the preset recommended for their skill-tree class.
+- **Lending.** Eden lends each fighter their pick, with the spells put into the lent book, and puts their own items
+  aside. Fighters are healed to their new max health.
+  - Every end returns the items: win, draw, forfeit after the reconnect grace, server stop. Offline players get them at
+    their next login.
+  - If a build can't be lent, the match is cancelled: everyone is restored, with no result, rating, stats or rewards.
+- **Balance data.**
+  - `DuelsApi.MatchRecord` has `loadout`, the kit id or "" for own gear; history saves it.
+  - Every rental match appends a line to `<world>/duels_ld/rental_results.jsonl` with mode, result, duration, and per
+    fighter the kit, class, level, spells, and damage dealt and taken (capped at max health per hit).
+- Without Eden rental, or with no presets at the level, ranked runs with the players' own gear and logs a warning.
+  `rankedRental.enabled: false` turns it off.
+- Dev only: `libs/devrun/` gained Kits_LD, Pufferfish Skills, Trinkets and Jewelry for the test runs.
+
 ## 1.7.3 — arena cleanup, death crash
 
 - **Fixed a disconnect when a fighter "died".** The 1v1 death hook (and the 2v2 last-death,

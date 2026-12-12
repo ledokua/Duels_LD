@@ -47,6 +47,11 @@ public class DuelCommand {
                     .executes(DuelCommand::queue)))
             .then(Commands.literal("leavequeue")
                 .executes(DuelCommand::leaveQueue))
+            .then(Commands.literal("pick")
+                .executes(DuelCommand::pick))
+            .then(Commands.literal("log")
+                .then(Commands.argument("record", StringArgumentType.greedyString())
+                    .executes(DuelCommand::combatLog)))
             .then(Commands.literal("admingui")
                 .requires(source -> source.hasPermission(2))
                 .executes(DuelCommand::openAdminGui))
@@ -167,6 +172,31 @@ public class DuelCommand {
     private static int leaveQueue(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
         ServerPlayer player = context.getSource().getPlayerOrException();
         MatchmakingManager.leaveAllQueues(player);
+        return 1;
+    }
+
+    /** Reopens the rental build picker during a ranked match's pick phase. */
+    private static int pick(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+        ServerPlayer player = context.getSource().getPlayerOrException();
+        if (!net.ledok.duels_ld.manager.RankedRental.reopen(player)) {
+            context.getSource().sendFailure(Component.translatable("duels_ld.rental.no_pick_phase"));
+            return 0;
+        }
+        return 1;
+    }
+
+    /** {@code /duel log <record>}: opens a fight's combat record (the "Fight details" chat link runs this). */
+    private static int combatLog(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+        ServerPlayer player = context.getSource().getPlayerOrException();
+        if (!DuelsApi.combatLogAvailable()) {
+            context.getSource().sendFailure(Component.translatable("duels_ld.combat_log.unavailable"));
+            return 0;
+        }
+        String record = StringArgumentType.getString(context, "record").trim();
+        if (!DuelsApi.openCombatLog(player, record)) {
+            context.getSource().sendFailure(Component.translatable("duels_ld.combat_log.not_found"));
+            return 0;
+        }
         return 1;
     }
 

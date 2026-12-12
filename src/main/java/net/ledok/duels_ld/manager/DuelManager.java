@@ -238,6 +238,14 @@ public class DuelManager {
             if (!isInDuel(player)) {
                 return;
             }
+            // Damage between the fighters, for the rental balance log.
+            ActiveMatch match = getMatch(player);
+            if (match != null && !match.isCountdown() && damageTaken > 0
+                && source.getEntity() instanceof ServerPlayer attacker && !attacker.getUUID().equals(player.getUUID())
+                && getMatch(attacker) == match) {
+                // Capped at max health: a killing blow's overkill isn't damage that mattered.
+                match.addDamage(attacker.getUUID(), player.getUUID(), Math.min(damageTaken, player.getMaxHealth()));
+            }
             ActiveTeamDuel teamDuel = getTeamDuel(player);
             if (teamDuel != null) {
                 if (teamDuel.isCountdown()) {
@@ -363,13 +371,16 @@ public class DuelManager {
         duel.getBossBar().addPlayer(player1);
         duel.getBossBar().addPlayer(player2);
 
-        int countdown = duel.getInitialCountdownSeconds();
-        player1.sendSystemMessage(Component.translatable("duels_ld.duel.starting_soon", countdown));
-        player2.sendSystemMessage(Component.translatable("duels_ld.duel.starting_soon", countdown));
         DuelsApi.fireMatchStart(DuelsApi.Mode.ONE_V_ONE, List.of(player1.getUUID(), player2.getUUID()));
     }
 
+    /** Starts a ranked 1v1 in an arena: rental builds are picked before the countdown ({@link RankedRental}). */
     public static void startMatchmakingDuel(ServerPlayer player1, ServerPlayer player2, DuelSettings settings, ArenaManager.Arena arena, ArenaManager.SpawnPoint spawn1, ArenaManager.SpawnPoint spawn2) {
+        startArenaDuel(player1, player2, settings, arena, spawn1, spawn2, 0);
+    }
+
+    private static void startArenaDuel(ServerPlayer player1, ServerPlayer player2, DuelSettings settings, ArenaManager.Arena arena,
+                                       ArenaManager.SpawnPoint spawn1, ArenaManager.SpawnPoint spawn2, int wagerNumber) {
         Vec3 pos1 = spawn1.center();
         Vec3 pos2 = spawn2.center();
         if (arena != null) {
@@ -401,7 +412,18 @@ public class DuelManager {
             duel.setSpawnFacing(player1.getUUID(), spawn1.yaw(), spawn1.pitch());
             duel.setSpawnFacing(player2.getUUID(), spawn2.yaw(), spawn2.pitch());
             duel.setMatchmaking(true);
+            duel.setWagerNumber(wagerNumber);
             ArenaCleanup.onFightStart(player1.server, arena.name, "start", duelLabel(player1.server, List.of(duel.getPlayer1(), duel.getPlayer2())));
+        }
+        if (duel == null) {
+            return;
+        }
+        syncRankedLevel(duel, List.of(player1, player2));
+        boolean picking = duel.isMatchmaking() && !duel.isWager()
+            && RankedRental.startPickPhase(player1.server, duel, List.of(duel.getPlayer1(), duel.getPlayer2()));
+        if (!picking) {
+            player1.sendSystemMessage(Component.translatable("duels_ld.duel.starting_soon", duel.getInitialCountdownSeconds()));
+            player2.sendSystemMessage(Component.translatable("duels_ld.duel.starting_soon", duel.getInitialCountdownSeconds()));
         }
     }
 
@@ -415,11 +437,7 @@ public class DuelManager {
         DuelSettings settings = new DuelSettings();
         settings.setDurationSeconds(durationSeconds);
         settings.setWinHpPercentage(0);
-        startMatchmakingDuel(author, challenger, settings, arena, spawn1, spawn2);
-        ActiveDuel duel = getDuel(author);
-        if (duel != null) {
-            duel.setWagerNumber(number);
-        }
+        startArenaDuel(author, challenger, settings, arena, spawn1, spawn2, number);
     }
 
     /** Ends the running fight of wager duel {@code number} as a draw (staff cancel, a ban). */
@@ -526,11 +544,6 @@ public class DuelManager {
         duel.getBossBar().addPlayer(p3);
         duel.getBossBar().addPlayer(p4);
 
-        int countdown = duel.getInitialCountdownSeconds();
-        for (ServerPlayer p : List.of(p1, p2, p3, p4)) {
-            p.sendSystemMessage(Component.translatable("duels_ld.duel.starting_soon", countdown));
-        }
-
         duel.setFreezePosition(p1.getUUID(), p1.position());
         duel.setFreezePosition(p2.getUUID(), p2.position());
         duel.setFreezePosition(p3.getUUID(), p3.position());
@@ -554,6 +567,12 @@ public class DuelManager {
             ArenaCleanup.onFightStart(server, arena.name, "start", duelLabel(server, duel.allPlayers()));
         }
         DuelsApi.fireMatchStart(DuelsApi.Mode.TWO_V_TWO, duel.allPlayers());
+        syncRankedLevel(duel, List.of(p1, p2, p3, p4));
+        if (!duel.isMatchmaking() || !RankedRental.startPickPhase(server, duel, duel.allPlayers())) {
+            for (ServerPlayer p : List.of(p1, p2, p3, p4)) {
+                p.sendSystemMessage(Component.translatable("duels_ld.duel.starting_soon", duel.getInitialCountdownSeconds()));
+            }
+        }
     }
     
     /**
@@ -563,7 +582,9 @@ public class DuelManager {
      */
     private static void onServerStopping(MinecraftServer server) {
         for (ActiveDuel duel : new HashSet<>(activeDuels.values())) {
+            DuelCombatLog.cancel(server, duel);
             ArenaCleanup.onFightEnd(server, duel.getArenaName(), "server stopping");
+            RankedRental.endRentals(server, duel, List.of(duel.getPlayer1(), duel.getPlayer2()));
             for (UUID id : List.of(duel.getPlayer1(), duel.getPlayer2())) {
                 ServerPlayer player = server.getPlayerList().getPlayer(id);
                 restorePlayer(player, duel.isMatchmaking());
@@ -577,7 +598,9 @@ public class DuelManager {
         activeDuels.clear();
 
         for (ActiveTeamDuel duel : new HashSet<>(activeTeamDuels.values())) {
+            DuelCombatLog.cancel(server, duel);
             ArenaCleanup.onFightEnd(server, duel.getArenaName(), "server stopping");
+            RankedRental.endRentals(server, duel, duel.allPlayers());
             for (UUID id : duel.allPlayers()) {
                 ServerPlayer player = server.getPlayerList().getPlayer(id);
                 restorePlayer(player, duel.isMatchmaking());
@@ -648,7 +671,18 @@ public class DuelManager {
                 p2.setDeltaMovement(0, 0, 0);
                 p1.hurtMarked = true;
                 p2.hurtMarked = true;
-                
+
+                if (duel.isPickPhase()) {
+                    RankedRental.Phase phase = RankedRental.tick(server, duel, List.of(duel.getPlayer1(), duel.getPlayer2()), currentTime);
+                    if (phase == RankedRental.Phase.FAILED) {
+                        endDuel(server, duel, true, null, true);
+                    } else if (phase == RankedRental.Phase.READY) {
+                        p1.sendSystemMessage(Component.translatable("duels_ld.duel.starting_soon", duel.getCountdownSeconds()));
+                        p2.sendSystemMessage(Component.translatable("duels_ld.duel.starting_soon", duel.getCountdownSeconds()));
+                    }
+                    continue;
+                }
+
                 duel.incrementCountdownTicks();
                 if (duel.getCountdownTicks() >= 20) {
                     duel.resetCountdownTicks();
@@ -663,6 +697,9 @@ public class DuelManager {
                         duel.getBossBar().setColor(BossEvent.BossBarColor.BLUE);
                         // Entities load a few ticks after their chunk: sweep again as the fight begins.
                         ArenaCleanup.onFightStart(server, duel.getArenaName(), "fight", duelLabel(server, List.of(duel.getPlayer1(), duel.getPlayer2())));
+                        // Buffs go aside first, so the combat log starts clean.
+                        DuelBuffs.suspend(server, duel, DuelsApi.Mode.ONE_V_ONE, List.of(duel.getPlayer1(), duel.getPlayer2()));
+                        DuelCombatLog.start(server, duel, DuelsApi.Mode.ONE_V_ONE, List.of(duel.getPlayer1(), duel.getPlayer2()));
                         p1.sendSystemMessage(Component.translatable("duels_ld.duel.fight"));
                         p2.sendSystemMessage(Component.translatable("duels_ld.duel.fight"));
                     } else {
@@ -720,6 +757,12 @@ public class DuelManager {
         return activeTeamDuels.get(player.getUUID());
     }
 
+    /** The player's running match, 1v1 or team; null when none. */
+    public static ActiveMatch getMatch(ServerPlayer player) {
+        ActiveDuel duel = getDuel(player);
+        return duel != null ? duel : getTeamDuel(player);
+    }
+
     public static boolean isPlayerInArena(ServerPlayer player) {
         ActiveDuel duel = getDuel(player);
         if (duel != null && duel.getArenaName() != null) {
@@ -730,6 +773,14 @@ public class DuelManager {
     }
 
     private static void endDuel(MinecraftServer server, ActiveDuel duel, boolean draw, UUID winnerUUID) {
+        endDuel(server, duel, draw, winnerUUID, false);
+    }
+
+    /**
+     * Ends a 1v1. {@code cancelled}: the match didn't happen (a rental loadout couldn't be lent): everyone is restored,
+     * but no result, rating, stats, history or reward is recorded.
+     */
+    private static void endDuel(MinecraftServer server, ActiveDuel duel, boolean draw, UUID winnerUUID, boolean cancelled) {
         Map<UUID, Integer> ratingsBefore = ratings(DuelsApi.Mode.ONE_V_ONE, List.of(duel.getPlayer1(), duel.getPlayer2()));
         Scoreboard scoreboard = server.getScoreboard();
         PlayerTeam team1 = scoreboard.getPlayerTeam(duel.getTeamName() + "_1");
@@ -754,15 +805,39 @@ public class DuelManager {
         EdenBridge.resumeProtection(player1);
         EdenBridge.resumeProtection(player2);
 
+        // The combat log stops before the cleanup and restore, so those never show up as swaps or heals.
+        if (cancelled) {
+            DuelCombatLog.cancel(server, duel);
+        } else {
+            DuelCombatLog.end(server, duel, draw || winnerUUID == null ? 0 : duel.getTeamOf(winnerUUID));
+            DuelCombatLog.announce(server, duel, List.of(duel.getPlayer1(), duel.getPlayer2()));
+        }
+
         // Clear what the fight left in the arena while it's still loaded, before anyone leaves;
         // pets follow their owners out afterwards.
         List<Entity> pets = ArenaCleanup.onFightEnd(server, duel.getArenaName(), duelLabel(server, List.of(duel.getPlayer1(), duel.getPlayer2())));
+        // Rental builds go back before the restore, so the player's own armor sets max health again first.
+        RankedRental.endRentals(server, duel, List.of(duel.getPlayer1(), duel.getPlayer2()));
         restorePlayer(player1, duel.isMatchmaking());
         restorePlayer(player2, duel.isMatchmaking());
         ArenaCleanup.returnPets(server, pets);
 
         recordMatchEnd(player1, duel.getArenaName());
         recordMatchEnd(player2, duel.getArenaName());
+
+        if (cancelled) {
+            if (duel.getArenaName() != null) {
+                ArenaManager.markInactive(duel.getArenaName());
+            }
+            for (ServerPlayer player : java.util.Arrays.asList(player1, player2)) {
+                if (player != null) {
+                    player.sendSystemMessage(Component.translatable("duels_ld.rental.cancelled").withStyle(ChatFormatting.RED));
+                }
+            }
+            RankedRental.logResult(server, duel, DuelsApi.Mode.ONE_V_ONE, List.of(duel.getPlayer1()), List.of(duel.getPlayer2()), "cancelled", 0L);
+            DuelsApi.fireMatchEnd(DuelsApi.Mode.ONE_V_ONE, List.of(duel.getPlayer1()), List.of(duel.getPlayer2()), true);
+            return;
+        }
 
         if (duel.isWager()) {
             // Settled by the duel bank: no ratings, ranked stats, ranked history or battle rewards.
@@ -828,6 +903,11 @@ public class DuelManager {
     }
 
     private static void endTeamDuel(MinecraftServer server, ActiveTeamDuel duel, boolean draw, int winningTeam) {
+        endTeamDuel(server, duel, draw, winningTeam, false);
+    }
+
+    /** Ends a team duel; {@code cancelled} as in {@link #endDuel(MinecraftServer, ActiveDuel, boolean, UUID, boolean)}. */
+    private static void endTeamDuel(MinecraftServer server, ActiveTeamDuel duel, boolean draw, int winningTeam, boolean cancelled) {
         Map<UUID, Integer> ratingsBefore = ratings(DuelsApi.Mode.TWO_V_TWO, duel.allPlayers());
         Scoreboard scoreboard = server.getScoreboard();
         PlayerTeam team1 = scoreboard.getPlayerTeam(duel.getTeamNameBase() + "_1");
@@ -851,13 +931,36 @@ public class DuelManager {
         duel.getBossBar().removeAllPlayers();
         duel.getBossBar().setVisible(false);
 
+        if (cancelled) {
+            DuelCombatLog.cancel(server, duel);
+        } else {
+            DuelCombatLog.end(server, duel, draw ? 0 : winningTeam);
+            DuelCombatLog.announce(server, duel, allPlayers);
+        }
+
         List<Entity> pets = ArenaCleanup.onFightEnd(server, duel.getArenaName(), duelLabel(server, allPlayers));
+        RankedRental.endRentals(server, duel, allPlayers);
         for (UUID id : allPlayers) {
             ServerPlayer player = server.getPlayerList().getPlayer(id);
             restorePlayer(player, duel.isMatchmaking());
             recordMatchEnd(player, duel.getArenaName());
         }
         ArenaCleanup.returnPets(server, pets);
+
+        if (cancelled) {
+            if (duel.getArenaName() != null) {
+                ArenaManager.markInactive(duel.getArenaName());
+            }
+            for (UUID id : allPlayers) {
+                ServerPlayer player = server.getPlayerList().getPlayer(id);
+                if (player != null) {
+                    player.sendSystemMessage(Component.translatable("duels_ld.rental.cancelled").withStyle(ChatFormatting.RED));
+                }
+            }
+            RankedRental.logResult(server, duel, DuelsApi.Mode.TWO_V_TWO, duel.getTeam1(), duel.getTeam2(), "cancelled", 0L);
+            DuelsApi.fireMatchEnd(DuelsApi.Mode.TWO_V_TWO, duel.getTeam1(), duel.getTeam2(), true);
+            return;
+        }
 
         if (draw) {
             for (UUID id : allPlayers) {
@@ -955,9 +1058,10 @@ public class DuelManager {
                 history.add(id, new DuelsApi.MatchRecord(now, mode, result,
                     ratingsBefore.getOrDefault(id, MMRManager.startingRating()),
                     ratingsAfter.getOrDefault(id, MMRManager.startingRating()),
-                    List.copyOf(mates), opponents, duration));
+                    List.copyOf(mates), opponents, duration, match.getLentKit(id), match.getCombatRecord()));
             }
         }
+        RankedRental.logResult(server, match, mode, winners, losers, draw ? "draw" : "win", duration);
         DuelsApi.fireMatchEnd(mode, winners, losers, draw);
     }
 
@@ -986,6 +1090,51 @@ public class DuelManager {
      * Start-of-battle player prep: strips any blacklisted effects (player buffs are kept), grants
      * the configured bonus max health, and heals/feeds to full if configured.
      */
+    /**
+     * Ranked: every fighter's skill-tree max health counts as the ranked level ({@link RankedLevelSync}); then they
+     * start at full health again. Runs right after the teleport, before the rental pick (which heals once more).
+     */
+    private static void syncRankedLevel(ActiveMatch match, List<ServerPlayer> fighters) {
+        if (!RankedLevelSync.applies(match)) {
+            return;
+        }
+        for (ServerPlayer player : fighters) {
+            if (player == null) {
+                continue;
+            }
+            RankedLevelSync.apply(player);
+            if (MatchmakingConfigManager.getConfig().battle.healAndFeedAtStart) {
+                player.setHealth(player.getMaxHealth());
+            }
+            match.setLastHealth(player.getUUID(), player.getHealth());
+        }
+    }
+
+    /**
+     * A ranked fighter is back within the grace: the transient sync modifier was lost with the old player entity, and
+     * loading clamped their health to the unsynced max (gear attributes come a tick later too), so both come back: the
+     * sync now, the health they had when they left a few ticks later.
+     */
+    private static void resyncRankedLevel(ActiveMatch match, ServerPlayer player) {
+        float before = match.takeHealthAtDisconnect(player.getUUID());
+        if (!RankedLevelSync.applies(match)) {
+            return;
+        }
+        RankedLevelSync.apply(player);
+        if (Float.isNaN(before)) {
+            return;
+        }
+        MinecraftServer server = player.server;
+        UUID id = player.getUUID();
+        server.tell(new net.minecraft.server.TickTask(server.getTickCount() + 3, () -> {
+            ServerPlayer now = server.getPlayerList().getPlayer(id);
+            if (now != null && getMatch(now) == match && now.getHealth() < before) {
+                now.setHealth(Math.min(before, now.getMaxHealth()));
+                match.setLastHealth(id, now.getHealth());
+            }
+        }));
+    }
+
     private static void prepareForBattle(ServerPlayer player) {
         enforceEffectBlacklist(player);
         applyExtraHealth(player);
@@ -1075,6 +1224,7 @@ public class DuelManager {
         ActiveDuel duel = activeDuels.get(id);
         if (duel != null) {
             duel.markDisconnected(id, now);
+            duel.setHealthAtDisconnect(id, player.getHealth());
             notifyOthers(server, List.of(duel.getPlayer1(), duel.getPlayer2()), id,
                 Component.translatable("duels_ld.duel.opponent_disconnected", name, graceSeconds).withStyle(ChatFormatting.YELLOW));
             return;
@@ -1083,6 +1233,7 @@ public class DuelManager {
         ActiveTeamDuel teamDuel = activeTeamDuels.get(id);
         if (teamDuel != null && !teamDuel.isEliminated(id)) {
             teamDuel.markDisconnected(id, now);
+            teamDuel.setHealthAtDisconnect(id, player.getHealth());
             notifyOthers(server, teamDuel.allPlayers(), id,
                 Component.translatable("duels_ld.duel.opponent_disconnected", name, graceSeconds).withStyle(ChatFormatting.YELLOW));
         }
@@ -1102,6 +1253,9 @@ public class DuelManager {
             EdenBridge.suspendProtection(player);
             duel.clearDisconnected(id);
             resumeIntoArena(player, duel.getSpawnPosition(id), duel.getFreezePosition(id), duel.getSpawnYaw(id), duel.getSpawnPitch(id), duel.getBossBar(), duel.isCountdown());
+            RankedRental.openPicker(player, duel);
+            resyncRankedLevel(duel, player);
+            DuelCombatLog.rejoin(duel, player);
             notifyOthers(server, List.of(duel.getPlayer1(), duel.getPlayer2()), id,
                 Component.translatable("duels_ld.duel.opponent_reconnected", player.getName().getString()).withStyle(ChatFormatting.GREEN));
             return;
@@ -1116,6 +1270,9 @@ public class DuelManager {
             } else {
                 teamDuel.clearDisconnected(id);
                 resumeIntoArena(player, teamDuel.getSpawnPosition(id), teamDuel.getFreezePosition(id), teamDuel.getSpawnYaw(id), teamDuel.getSpawnPitch(id), teamDuel.getBossBar(), teamDuel.isCountdown());
+                RankedRental.openPicker(player, teamDuel);
+                resyncRankedLevel(teamDuel, player);
+                DuelCombatLog.rejoin(teamDuel, player);
                 notifyOthers(server, teamDuel.allPlayers(), id,
                     Component.translatable("duels_ld.duel.opponent_reconnected", player.getName().getString()).withStyle(ChatFormatting.GREEN));
             }
@@ -1127,6 +1284,9 @@ public class DuelManager {
         if (DuelBackupStore.get(server).contains(id)) {
             restorePlayerFromBackup(player);
             player.sendSystemMessage(Component.translatable("duels_ld.duel.restore_gamemode").withStyle(ChatFormatting.YELLOW));
+        }
+        if (DuelBuffs.has(server, id)) {
+            DuelBuffs.restore(player);
         }
     }
 
@@ -1169,6 +1329,9 @@ public class DuelManager {
         if (player == null) return;
 
         removeExtraHealth(player);
+        RankedLevelSync.remove(player);
+        // Before the vitals: given-back effects can raise max health again.
+        DuelBuffs.restore(player);
         PlayerBackup backup = DuelBackupStore.get(player.server).take(player.getUUID());
         if (backup != null) {
             player.setGameMode(backup.gameMode());
@@ -1186,6 +1349,9 @@ public class DuelManager {
 
     private static void restorePlayerFromBackup(ServerPlayer player) {
         removeExtraHealth(player);
+        RankedLevelSync.remove(player);
+        // Before the vitals: given-back effects can raise max health again.
+        DuelBuffs.restore(player);
         PlayerBackup backup = DuelBackupStore.get(player.server).take(player.getUUID());
         if (backup != null) {
             player.setGameMode(backup.gameMode());
@@ -1280,6 +1446,7 @@ public class DuelManager {
                 }
                 if (server.getPlayerList().getPlayer(playerId) == null) {
                     if (graceExpired(duel, playerId, currentTime)) {
+                        DuelCombatLog.remove(duel, playerId);
                         handleTeamPlayerDeath(server, duel, playerId);
                     } else {
                         paused = true;
@@ -1310,6 +1477,22 @@ public class DuelManager {
                     player.hurtMarked = true;
                 }
 
+                if (duel.isPickPhase()) {
+                    List<UUID> fighters = duel.allPlayers().stream().filter(id -> !duel.isEliminated(id)).toList();
+                    RankedRental.Phase phase = RankedRental.tick(server, duel, fighters, currentTime);
+                    if (phase == RankedRental.Phase.FAILED) {
+                        endTeamDuel(server, duel, true, 0, true);
+                    } else if (phase == RankedRental.Phase.READY) {
+                        for (UUID id : fighters) {
+                            ServerPlayer player = server.getPlayerList().getPlayer(id);
+                            if (player != null) {
+                                player.sendSystemMessage(Component.translatable("duels_ld.duel.starting_soon", duel.getCountdownSeconds()));
+                            }
+                        }
+                    }
+                    continue;
+                }
+
                 duel.incrementCountdownTicks();
                 if (duel.getCountdownTicks() >= 20) {
                     duel.resetCountdownTicks();
@@ -1320,6 +1503,8 @@ public class DuelManager {
                         duel.getBossBar().setName(Component.translatable("duels_ld.duel.started"));
                         duel.getBossBar().setColor(BossEvent.BossBarColor.BLUE);
                         ArenaCleanup.onFightStart(server, duel.getArenaName(), "fight", duelLabel(server, duel.allPlayers()));
+                        DuelBuffs.suspend(server, duel, DuelsApi.Mode.TWO_V_TWO, duel.allPlayers());
+                        DuelCombatLog.start(server, duel, DuelsApi.Mode.TWO_V_TWO, duel.allPlayers());
                         for (UUID playerId : duel.allPlayers()) {
                             ServerPlayer player = server.getPlayerList().getPlayer(playerId);
                             if (player != null) {
