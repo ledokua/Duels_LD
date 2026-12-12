@@ -180,7 +180,12 @@ already does.
 | T6 | Bracket screen (read-only for players), admin menu, two-step warnings, audit | Dev client |
 | T7 | Settings tab (D2 place), finals, reward, docs, lang en_us + uk_ua | TEST server with LeDok |
 
-## Decisions for LeDok
+## Decisions
+
+**LeDok 2026-12-12:** D1 = yes (tree reset+locked, fixed-level HP, kit gear/spells, XP frozen). D2 = Eden Moderation +
+StaffAudit. D5 = early slice T1–T3 first (manual starts, commands, no bans, no bracket screen). D3/D4 open, defaults
+used until asked: copy-in-stash own gear, one combat record per round.
+
 
 - **D1, "No progression at all":** on Fallen Eden that would be: tree reset and locked, HP from the tournament level
   (`RankedLevelSync`), and the kit's own gear and spells. Vanilla XP level isn't a combat stat here, so it is only
