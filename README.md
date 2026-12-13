@@ -138,6 +138,7 @@ Semifinalists count as in until the end.
   chooses the tournament, and [New] creates another draft.
 - `/duel tournament create [name]`, `list`
 - `/duel tournament [id] settings|set <key> <value>|open|close|cancel|pause|resume`
+- `/duel tournament [id] rewarditem <1-4> add|clear`: add a copy of the held item to a place's reward, or clear them
 - `/duel tournament [id] start <match> [force [reason]]`, `award <match> <a|b> [reason]`, `restart <match>`,
   `dq <player>`
 - The id (`t3`) goes first. Without it, these work only when exactly one tournament is open; `dq` then uses the
@@ -145,6 +146,14 @@ Semifinalists count as in until the end.
 
 **Notable settings:**
 - `minPlayers`: a hand-run tournament can't be closed with fewer entrants.
+- **Rewards (1.14.0):**
+  - `rewardCoins1..4` (LC) and up to 27 reward items per place go by Eden mail at the finish (Eden 1.3.165+ with
+    Economy_LD). Online and offline players both get them, and a shared 3rd gives place 3's to both.
+  - Items are added in the admin panel's Rewards group ([+ Held item] copies your main-hand stack; click a chip to
+    remove it) or with `rewarditem`.
+  - If mail can't be sent, the reward stays pending. It is retried at login and every 5 minutes while the player is
+    online, with one console and staff-log warning.
+  - `rewardCommand` to `rewardCommand4` still run as before, as an extra.
 - `registrationMinutes` (0 = close by hand; max 10080): registration ends this many minutes after staff open it. Then
   the start works like a scheduled one (see below). Changing it after registration opened has no effect.
 - `damageMultiplier`: all damage between the two fighters is multiplied by it (1 / 0.5 / 0.1). Eden's open-world PvP
@@ -224,7 +233,7 @@ All placeholders use namespace `duels_ld`.
 
 1. **VectorLib** — required for the GUI screens; bundled inside the jar (jar-in-jar), nothing to install.
 2. **Economy_LD** — optional; enables currency rewards.
-3. **Eden_LD** — optional; provides parties for the 2v2 queue. Without it, 2v2 is solo-queue only.
+3. **Eden_LD** — optional; provides parties for the 2v2 queue (without it, 2v2 is solo-queue only). Tournament mail rewards need Eden 1.3.165+ with Economy_LD.
 4. **Candies_LD** — optional (0.1.2+); its candy hearts (AHP) are put aside with the other buffs in ranked fights.
 5. **Arenas_LD** — optional; records fights for the combat log (needs the combat-session API).
 6. **Placeholder API** — optional; enables the placeholders above (HoloDisplays suggested for holograms).

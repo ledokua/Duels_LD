@@ -101,6 +101,8 @@ public final class Tournament {
     public boolean postponed;
     /** Registration reminders already sent (minutes before {@link #startsAt}: 60, 15, 5), so a restart doesn't resend. */
     public List<Integer> remindersSent = new ArrayList<>();
+    /** Placed players whose Eden mail reward was sent (1.14.0); the others with coins or items are still pending. */
+    public List<UUID> mailed = new ArrayList<>();
 
     public Tournament() {
     }

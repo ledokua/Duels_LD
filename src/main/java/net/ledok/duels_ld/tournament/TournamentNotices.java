@@ -18,7 +18,8 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Registration notices (LeDok 2026-12-13): when registration opens, 60/15/5 minutes before it ends, and a few seconds
+ * Registration notices (LeDok 2026-12-13); the delayed login step also retries pending mail rewards
+ * ({@link TournamentMail}). Notices: when registration opens, 60/15/5 minutes before it ends, and a few seconds
  * after login. Each is a chat line with [Join] for that tournament plus a toast, and goes only to players who aren't
  * in a tournament yet ({@link TournamentManager#of}).
  */
@@ -56,7 +57,9 @@ final class TournamentNotices {
             if (tick < e.getValue()) continue;
             it.remove();
             ServerPlayer player = server.getPlayerList().getPlayer(e.getKey());
-            if (player == null || !eligible(player)) continue;
+            if (player == null) continue;
+            TournamentMail.onLogin(server, player); // pending place rewards
+            if (!eligible(player)) continue;
             for (Tournament t : TournamentManager.inRegistration()) {
                 notice(player, t, Kind.LOGIN);
             }

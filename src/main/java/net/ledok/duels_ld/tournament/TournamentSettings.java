@@ -83,6 +83,72 @@ public final class TournamentSettings {
     public String rewardCommand3 = "";
     public String rewardCommand4 = "";
 
+    /** Eden mail rewards per place (1.14.0): LC for places 1–4; 0 = none. A shared 3rd gives place 3's to both. */
+    public int rewardCoins1 = 0;
+    public int rewardCoins2 = 0;
+    public int rewardCoins3 = 0;
+    public int rewardCoins4 = 0;
+    /**
+     * Item rewards per place, each an item stack as JSON ({@link RewardItems}, full components). Not text settings:
+     * {@link SettingsEditor} skips them; the panel adds the held item, {@code rewarditem} does the same by command.
+     */
+    public List<String> rewardItems1 = new ArrayList<>();
+    public List<String> rewardItems2 = new ArrayList<>();
+    public List<String> rewardItems3 = new ArrayList<>();
+    public List<String> rewardItems4 = new ArrayList<>();
+
+    /** The item reward keys (kept out of the text settings). */
+    public static final List<String> ITEM_KEYS = List.of("rewardItems1", "rewardItems2", "rewardItems3", "rewardItems4");
+    public static final int MAX_REWARD_COINS = 10_000_000;
+    public static final int MAX_REWARD_ITEMS = 27;
+
+    /** LC for place 1–4 (0 for any other). */
+    public int rewardCoins(int place) {
+        return switch (place) {
+            case 1 -> rewardCoins1;
+            case 2 -> rewardCoins2;
+            case 3 -> rewardCoins3;
+            case 4 -> rewardCoins4;
+            default -> 0;
+        };
+    }
+
+    /** The item list of place 1–4 (the live list, so it can be edited), or an empty list. */
+    public List<String> rewardItems(int place) {
+        normalizeItems();
+        return switch (place) {
+            case 1 -> rewardItems1;
+            case 2 -> rewardItems2;
+            case 3 -> rewardItems3;
+            case 4 -> rewardItems4;
+            default -> new ArrayList<>();
+        };
+    }
+
+    public void setRewardItems(int place, List<String> items) {
+        List<String> copy = new ArrayList<>(items);
+        switch (place) {
+            case 1 -> rewardItems1 = copy;
+            case 2 -> rewardItems2 = copy;
+            case 3 -> rewardItems3 = copy;
+            case 4 -> rewardItems4 = copy;
+            default -> {
+            }
+        }
+    }
+
+    /** Coins or items for this place (what goes by mail). */
+    public boolean hasMailReward(int place) {
+        return rewardCoins(place) > 0 || !rewardItems(place).isEmpty();
+    }
+
+    private void normalizeItems() {
+        if (rewardItems1 == null) rewardItems1 = new ArrayList<>();
+        if (rewardItems2 == null) rewardItems2 = new ArrayList<>();
+        if (rewardItems3 == null) rewardItems3 = new ArrayList<>();
+        if (rewardItems4 == null) rewardItems4 = new ArrayList<>();
+    }
+
     public int winsNeeded() {
         return bestOf / 2 + 1;
     }
@@ -106,6 +172,7 @@ public final class TournamentSettings {
         if (rewardCommand3 == null) rewardCommand3 = "";
         if (rewardCommand4 == null) rewardCommand4 = "";
         if (thirdPlace == null) thirdPlace = ThirdPlace.ROUNDS_THEN_MATCH;
+        normalizeItems();
         return this;
     }
 
@@ -131,6 +198,13 @@ public final class TournamentSettings {
         if (maxReplays < 0) problems.add("max_replays");
         if (reconnectSeconds < 5) problems.add("reconnect_seconds");
         if (progression == Progression.NONE && hpMode != HpMode.FIXED) problems.add("hp_mode");
+        for (int place = 1; place <= 4; place++) {
+            int coins = rewardCoins(place);
+            if (coins < 0 || coins > MAX_REWARD_COINS) {
+                if (!problems.contains("reward_coins")) problems.add("reward_coins");
+            }
+            if (rewardItems(place).size() > MAX_REWARD_ITEMS && !problems.contains("reward_items")) problems.add("reward_items");
+        }
         return problems;
     }
 
@@ -168,6 +242,11 @@ public final class TournamentSettings {
         c.disconnect = disconnect;
         c.reconnectSeconds = reconnectSeconds;
         c.rewardCommand = rewardCommand;
+        c.rewardCoins1 = rewardCoins1;
+        c.rewardCoins2 = rewardCoins2;
+        c.rewardCoins3 = rewardCoins3;
+        c.rewardCoins4 = rewardCoins4;
+        for (int place = 1; place <= 4; place++) c.setRewardItems(place, rewardItems(place));
         return c;
     }
 }

@@ -110,7 +110,8 @@ public final class SettingsEditor {
         List<Field> out = new ArrayList<>();
         for (Field f : TournamentSettings.class.getDeclaredFields()) {
             int m = f.getModifiers();
-            if (Modifier.isPublic(m) && !Modifier.isStatic(m) && !Modifier.isFinal(m)) out.add(f);
+            if (Modifier.isPublic(m) && !Modifier.isStatic(m) && !Modifier.isFinal(m)
+                    && !TournamentSettings.ITEM_KEYS.contains(f.getName())) out.add(f); // item stacks aren't text
         }
         return out;
     }

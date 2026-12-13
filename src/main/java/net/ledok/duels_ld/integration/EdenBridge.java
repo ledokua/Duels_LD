@@ -324,6 +324,50 @@ public final class EdenBridge {
         }
     }
 
+    // ── Reward mail (Eden 1.3.165+, stored by Economy_LD) ──
+
+    private static final boolean MAIL = AVAILABLE && hasClass("net.ledok.eden_ld.api.hub.EdenMailApi$Reward");
+
+    /** Eden with reward mail that can send now (Economy_LD there and up). False with no or an older Eden. */
+    public static boolean mailAvailable() {
+        if (!MAIL) return false;
+        try {
+            return Mail.available();
+        } catch (RuntimeException | LinkageError e) {
+            net.ledok.duels_ld.DuelsLdMod.LOGGER.warn("[Duels] Eden mail check failed: {}", e.toString());
+            return false;
+        }
+    }
+
+    /**
+     * Mails items and LC to a player (online or not). The future gives the mail id, or -1 when it wasn't sent; it
+     * completes OFF the server thread. Title and body are Duels lang keys, {@code args} their %s values.
+     */
+    public static java.util.concurrent.CompletableFuture<Long> sendRewardMail(UUID to, String sender, String titleKey,
+            @org.jetbrains.annotations.Nullable String bodyKey, List<String> args, List<net.minecraft.world.item.ItemStack> items,
+            long coins, int expiryDays, String note) {
+        if (!MAIL) return java.util.concurrent.CompletableFuture.completedFuture(-1L);
+        try {
+            return Mail.send(to, sender, titleKey, bodyKey, args, items, coins, expiryDays, note);
+        } catch (RuntimeException | LinkageError e) {
+            net.ledok.duels_ld.DuelsLdMod.LOGGER.warn("[Duels] Eden mail failed: {}", e.toString());
+            return java.util.concurrent.CompletableFuture.completedFuture(-1L);
+        }
+    }
+
+    /** Only loaded when {@link #MAIL} is true, so an older Eden never links against the mail API. */
+    private static final class Mail {
+        static boolean available() {
+            return net.ledok.eden_ld.api.hub.EdenMailApi.available();
+        }
+
+        static java.util.concurrent.CompletableFuture<Long> send(UUID to, String sender, String titleKey, String bodyKey,
+                List<String> args, List<net.minecraft.world.item.ItemStack> items, long coins, int expiryDays, String note) {
+            return net.ledok.eden_ld.api.hub.EdenMailApi.sendReward(new net.ledok.eden_ld.api.hub.EdenMailApi.Reward(
+                    to, sender, titleKey, bodyKey, List.copyOf(args), List.copyOf(items), coins, expiryDays, note));
+        }
+    }
+
     /** Eden 1.3.159+: ban picker, allowed kits per picker, and the skill-tree choice per rental. */
     public static boolean tournamentPicksAvailable() {
         return TOURNEY;

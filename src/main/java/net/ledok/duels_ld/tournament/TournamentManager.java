@@ -52,6 +52,7 @@ public final class TournamentManager {
         SeriesRunner.init();
         BracketSync.init();
         TournamentNotices.init();
+        TournamentMail.init();
         AdminSync.init();
         EdenBridge.registerModerationSection(AdminSync.SECTION_ID, StaffRights.NODE);
         ServerLifecycleEvents.SERVER_STOPPED.register(srv -> {
@@ -59,6 +60,7 @@ public final class TournamentManager {
             BracketSync.clear();
             AdminSync.clear();
             TournamentNotices.clear();
+            TournamentMail.clear();
             TOURNAMENTS.clear();
             store = null;
             server = null;
@@ -288,8 +290,58 @@ public final class TournamentManager {
         return Result.ok(tr("set", key, SettingsEditor.values(edited).getOrDefault(key, value)));
     }
 
-    /** Settings that can change while the tournament runs (Auto-Mode and arenas). */
-    private static final List<String> LIVE_KEYS = List.of("launchMode", "breakSeconds", "activeArenas", "arenas");
+    /** Settings that can change while the tournament runs (Auto-Mode, arenas, and the mail rewards given at the end). */
+    private static final List<String> LIVE_KEYS = List.of("launchMode", "breakSeconds", "activeArenas", "arenas",
+            "rewardCoins1", "rewardCoins2", "rewardCoins3", "rewardCoins4");
+
+    // ---- reward items (panel: [+ Held item], chips; command: rewarditem <place> add|clear) ----
+
+    /** Adds a copy of the staff member's main-hand stack to a place's reward items (nothing is taken from them). */
+    public static Result rewardItemAdd(@Nullable ServerPlayer admin, @Nullable Tournament t, int place) {
+        if (admin == null) return Result.fail(tr("error.reward_no_item"));
+        net.minecraft.world.item.ItemStack held = admin.getMainHandItem().copy();
+        if (held.isEmpty()) return Result.fail(tr("error.reward_no_item"));
+        String text = RewardItems.encode(held, admin.server.registryAccess());
+        if (text == null) return Result.fail(tr("error.reward_no_item"));
+        return editRewardItems(admin, t, place, items -> {
+            if (items.size() >= TournamentSettings.MAX_REWARD_ITEMS) {
+                return tr("error.reward_full");
+            }
+            items.add(text);
+            return null;
+        }, "add " + held.getCount() + "x " + held.getItem(), tr("reward_item.added", held.getHoverName(), place));
+    }
+
+    public static Result rewardItemRemove(@Nullable ServerPlayer admin, @Nullable Tournament t, int place, int index) {
+        return editRewardItems(admin, t, place, items -> {
+            if (index < 0 || index >= items.size()) return tr("error.reward_index");
+            items.remove(index);
+            return null;
+        }, "remove #" + (index + 1), tr("reward_item.removed", place));
+    }
+
+    public static Result rewardItemClear(@Nullable ServerPlayer admin, @Nullable Tournament t, int place) {
+        return editRewardItems(admin, t, place, items -> {
+            items.clear();
+            return null;
+        }, "clear", tr("reward_item.cleared", place));
+    }
+
+    /** Editable until the tournament is over; a change while it runs goes to the audit list. */
+    private static Result editRewardItems(@Nullable ServerPlayer admin, @Nullable Tournament t, int place,
+                                          java.util.function.Function<List<String>, Component> edit, String what, Component done) {
+        if (t == null || t.state.isOver()) return Result.fail(tr("error.none"));
+        if (place < 1 || place > 4) return Result.fail(tr("error.reward_place"));
+        List<String> items = new ArrayList<>(t.settings.rewardItems(place));
+        Component error = edit.apply(items);
+        if (error != null) return Result.fail(error);
+        t.settings.setRewardItems(place, items);
+        if (t.state == Tournament.State.RUNNING || t.state == Tournament.State.PAUSED) {
+            audit(t, admin, "-", "", "reward items place " + place + ": " + what);
+        }
+        save(t);
+        return Result.ok(done);
+    }
 
     static boolean isLiveKey(String key) {
         return LIVE_KEYS.stream().anyMatch(k -> k.equalsIgnoreCase(key));
@@ -705,6 +757,7 @@ public final class TournamentManager {
             ServerPlayer p = srv.getPlayerList().getPlayer(id);
             if (p != null) giveRewards(srv, t, p);
         }
+        TournamentMail.deliver(srv, t);
     }
 
     /** The players with a place (champion, 2nd, 3rd, 4th), without nulls. */
@@ -718,11 +771,7 @@ public final class TournamentManager {
 
     /** 1 for the champion, 2–4, or 0. A shared 3rd counts as 3 for both. */
     static int placeOf(Tournament t, UUID id) {
-        if (id.equals(t.champion)) return 1;
-        if (id.equals(t.second)) return 2;
-        if (id.equals(t.third)) return 3;
-        if (id.equals(t.fourth)) return t.thirdShared ? 3 : 4;
-        return 0;
+        return RewardMail.placeOf(t, id);
     }
 
     /** The finish announcement: a title line, then places 1–4 with their round records. */

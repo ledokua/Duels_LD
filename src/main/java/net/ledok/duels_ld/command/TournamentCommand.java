@@ -30,8 +30,8 @@ import java.util.UUID;
 
 /**
  * {@code /duel tournament …}. Players: join [id], leave, bracket [id], chat [id], ready accept|decline. Staff
- * (permission 2 or the staff node): create, admin, and the tournament commands (settings, set, open, close, cancel,
- * pause, resume, start [force], award, restart, dq). Several tournaments may be open: a staff command takes the
+ * (permission 2 or the staff node): create, admin, and the tournament commands (settings, set, rewarditem, open, close,
+ * cancel, pause, resume, start [force], award, restart, dq). Several tournaments may be open: a staff command takes the
  * tournament id first ({@code /duel tournament t3 open}); without it, it works when exactly one is open. Brigadier
  * merges this into the existing {@code /duel} node.
  */
@@ -165,6 +165,14 @@ public final class TournamentCommand {
                                 .then(Commands.argument("value", StringArgumentType.greedyString()).suggests(VALUES)
                                         .executes(ctx -> withTarget(ctx, target, t -> TournamentManager.set(ctx.getSource().getPlayer(), t,
                                                 StringArgumentType.getString(ctx, "key"), StringArgumentType.getString(ctx, "value")))))))
+                .then(staff("rewarditem")
+                        .then(Commands.argument("place", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 4))
+                                .then(Commands.literal("add").executes(ctx -> withTarget(ctx, target, t ->
+                                        TournamentManager.rewardItemAdd(ctx.getSource().getPlayer(), t,
+                                                com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "place")))))
+                                .then(Commands.literal("clear").executes(ctx -> withTarget(ctx, target, t ->
+                                        TournamentManager.rewardItemClear(ctx.getSource().getPlayer(), t,
+                                                com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "place")))))))
                 .then(staff("open").executes(ctx -> withTarget(ctx, target, t ->
                         TournamentManager.openRegistration(ctx.getSource().getServer(), t))))
                 .then(staff("close").executes(ctx -> withTarget(ctx, target, t ->

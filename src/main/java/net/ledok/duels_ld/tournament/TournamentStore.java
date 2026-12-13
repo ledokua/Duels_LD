@@ -43,6 +43,7 @@ public final class TournamentStore {
                         if (t.settings == null) t.settings = new TournamentSettings();
                         // Saves from before 1.13.0 have no reminder list.
                         if (t.remindersSent == null) t.remindersSent = new ArrayList<>();
+                        if (t.mailed == null) t.mailed = new ArrayList<>();
                         t.settings.normalize();
                         out.add(t);
                     }

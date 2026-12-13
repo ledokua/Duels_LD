@@ -25,6 +25,12 @@ public final class AdminView {
     public List<String> entrants = new ArrayList<>();
     /** Every setting, in order, with its type, value and whether it can be changed now. */
     public List<Field> fields = new ArrayList<>();
+    /** Reward items per place (index 0 = place 1), each an item stack as JSON ({@link RewardItems}). */
+    public List<List<String>> rewardItems = new ArrayList<>();
+    /** Items can be added or removed now (open tournament, not over). */
+    public boolean rewardItemsEditable;
+    /** Eden mail can deliver rewards now (else they stay pending until it can). */
+    public boolean mailAvailable;
     /** Tournament kits at the tournament's level, -1 when Eden's rental isn't there. */
     public int kitCount = -1;
     /** Lang keys ({@code duels_ld.tournament.invalid.*}) of what is wrong with the settings now; empty = fine. */
@@ -49,6 +55,8 @@ public final class AdminView {
         public List<Field> fields = new ArrayList<>();
         /** Lang keys ({@code duels_ld.tournament.} + code) of what keeps it from running; empty = fine. */
         public List<String> problems = new ArrayList<>();
+        /** Reward items per place, as {@link AdminView#rewardItems}. */
+        public List<List<String>> rewardItems = new ArrayList<>();
     }
 
     public static final class Choice {

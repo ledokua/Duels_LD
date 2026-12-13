@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.14.0: tournament rewards by Eden mail (not tested in game)
+
+LeDok's decision, 2026-12-13: "coins plus items set in the panel". Reward commands stay as an extra and run as before.
+- **Per-place rewards:**
+  - `rewardCoins1..4`: LC, 0 to 10,000,000.
+  - `rewardItems1..4`: up to 27 item stacks per place. They keep their full components and are stored as JSON
+    (`ItemStack.CODEC` with registry access).
+  - They work in a tournament's settings and in schedule entries; `tournament_schedule.json` keeps them as arrays
+    when they differ from the defaults.
+  - Items aren't text settings, so `set` and `settings` leave them out.
+  - Coins and items can still change while a tournament runs; changes go to the audit list.
+- **Admin panel, Rewards group:** for each place, a coins field and then an items row.
+  - The items row shows "Items n/27", a [+ Held item] button and a [Clear] button.
+  - Each item is a chip with its icon and count. The tooltip is the item's own; a click removes the item.
+  - [+ Held item] adds a copy of the staff member's main-hand stack. Nothing is taken from them.
+  - A note shows while Eden mail is unavailable.
+- **Command:** `/duel tournament [id] rewarditem <1-4> add|clear` (add takes the held item).
+- **Delivery at the finish:** each placed player whose place has coins or items gets one Eden reward mail (Eden
+  1.3.165+ with Economy_LD).
+  - The mail works online or offline.
+  - The sender is the tournament name, and the title and body are Duels lang keys (`duels_ld.tournament.mail.*`).
+  - The staff mail log note is `duels_ld:tournament <id> place <n>`.
+  - A shared 3rd gets place 3's rewards for both players.
+  - Once Eden returns a mail id, the player is marked mailed on the tournament (saved), and an online player gets a
+    chat line.
+- **Pending rewards:** when Eden or Economy is missing, or the mail id is -1, the reward stays pending.
+  - It is retried at the player's login (about 5 s after joining) and every 5 minutes while they are online.
+  - Each run writes one console warning and one Eden staff-log entry (`tournament.mail_pending`).
+  - An in-flight guard means no reward is sent twice at once. A send that never answers is retried after 10 minutes.
+- Calls Eden's mail API only through `EdenBridge`, behind a class check, so Duels still runs with no Eden or an older
+  one. Compiles against Eden 1.3.165 (`libs/`; 1.3.164 moved to `libs/old/`).
+- Old saves load with no coins, no items and nobody mailed.
+- Unit tests: `RewardMailTest` (6: shared 3rd, place 4, mailed/pending, no reward, duplicates, settings).
+
 ## 1.13.0: places 1–4, per-place rewards, arena picker, schedule in the GUI, several tournaments at once, registration notices (not tested in game)
 
 LeDok's decisions, 2026-12-13:

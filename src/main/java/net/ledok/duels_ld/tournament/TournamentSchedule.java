@@ -111,6 +111,14 @@ public final class TournamentSchedule {
         TournamentSettings s = TournamentConfig.defaults();
         for (Map.Entry<String, JsonElement> kv : e.settings().entrySet()) {
             JsonElement v = kv.getValue();
+            int itemPlace = TournamentSettings.ITEM_KEYS.indexOf(kv.getKey()) + 1;
+            if (itemPlace > 0) {
+                // Reward items: a JSON array of item stacks as text, not a text setting.
+                List<String> items = new ArrayList<>();
+                if (v.isJsonArray()) v.getAsJsonArray().forEach(x -> items.add(x.getAsString()));
+                s.setRewardItems(itemPlace, items);
+                continue;
+            }
             String value;
             if (v.isJsonArray()) {
                 List<String> parts = new ArrayList<>();
@@ -243,14 +251,43 @@ public final class TournamentSchedule {
         if (s == null) s = TournamentConfig.defaults();
         String error = SettingsEditor.set(s, key, value);
         if (error != null) return "error." + error;
+        return store(e, s);
+    }
+
+    /** A place's reward items of an entry (the edited list replaces the old one). */
+    @Nullable
+    public static String setRewardItems(String id, int place, java.util.function.Function<List<String>, String> edit) {
+        Entry e = find(id);
+        if (e == null) return "schedule.error.no_entry";
+        if (place < 1 || place > 4) return "error.reward_place";
+        TournamentSettings s = settingsOf(e);
+        if (s == null) s = TournamentConfig.defaults();
+        List<String> items = new ArrayList<>(s.rewardItems(place));
+        String error = edit.apply(items);
+        if (error != null) return error;
+        s.setRewardItems(place, items);
+        return store(e, s);
+    }
+
+    /** Validates and saves an entry's settings as the diff from the defaults. */
+    @Nullable
+    private static String store(Entry e, TournamentSettings s) {
         s.normalize();
         List<String> invalid = s.validate(-1);
         if (!invalid.isEmpty()) return "invalid." + invalid.get(0);
+        TournamentSettings base = TournamentConfig.defaults();
         Map<String, String> mine = SettingsEditor.values(s);
-        Map<String, String> defaults = SettingsEditor.values(TournamentConfig.defaults());
+        Map<String, String> defaults = SettingsEditor.values(base);
         JsonObject diff = new JsonObject();
         for (Map.Entry<String, String> kv : mine.entrySet()) {
             if (!kv.getValue().equals(defaults.get(kv.getKey()))) diff.addProperty(kv.getKey(), kv.getValue());
+        }
+        for (int place = 1; place <= 4; place++) {
+            List<String> items = s.rewardItems(place);
+            if (items.equals(base.rewardItems(place))) continue;
+            JsonArray array = new JsonArray();
+            items.forEach(array::add);
+            diff.add(TournamentSettings.ITEM_KEYS.get(place - 1), array);
         }
         replace(e, new Entry(e.id(), e.enabled(), e.name(), e.day(), e.time(), e.registrationHours(), diff));
         return null;

@@ -123,6 +123,41 @@ public final class AdminSync {
             case "resume" -> TournamentManager.pause(server, player, t, false);
             case "set" -> TournamentManager.set(player, t, p.key(), p.value());
             case "save_defaults" -> saveDefaults(t);
+            case "reward_item_add" -> TournamentManager.rewardItemAdd(player, t, parseInt(p.key()));
+            case "reward_item_remove" -> TournamentManager.rewardItemRemove(player, t, parseInt(p.key()), parseInt(p.value()));
+            case "reward_item_clear" -> TournamentManager.rewardItemClear(player, t, parseInt(p.key()));
+            case "schedule_reward_item_add", "schedule_reward_item_remove", "schedule_reward_item_clear" -> {
+                // key = "<entry id>:<place>", value = the item's index (remove).
+                int colon = p.key().lastIndexOf(':');
+                if (colon < 0) yield null;
+                String id = p.key().substring(0, colon);
+                int place = parseInt(p.key().substring(colon + 1));
+                String op = p.action().substring("schedule_reward_item_".length());
+                String text = null;
+                if (op.equals("add")) {
+                    text = RewardItems.encode(player.getMainHandItem().copy(), server.registryAccess());
+                    if (text == null) yield new TournamentManager.Result(false, Component.translatable("duels_ld.tournament.error.reward_no_item"));
+                }
+                String added = text;
+                int index = parseInt(p.value());
+                String error = TournamentSchedule.setRewardItems(id, place, items -> switch (op) {
+                    case "add" -> {
+                        if (items.size() >= TournamentSettings.MAX_REWARD_ITEMS) yield "error.reward_full";
+                        items.add(added);
+                        yield null;
+                    }
+                    case "remove" -> {
+                        if (index < 0 || index >= items.size()) yield "error.reward_index";
+                        items.remove(index);
+                        yield null;
+                    }
+                    default -> {
+                        items.clear();
+                        yield null;
+                    }
+                });
+                yield schedule(server, player, id + " reward items place " + place + ": " + op, id, error);
+            }
             case "schedule_add" -> schedule(server, player, "add", TournamentSchedule.add(), null);
             case "schedule_remove" -> schedule(server, player, "remove " + p.key(), p.key(), TournamentSchedule.remove(p.key()));
             case "schedule_zone" -> schedule(server, player, "zone = " + p.value(), "", TournamentSchedule.setZone(p.value()));
@@ -164,6 +199,14 @@ public final class AdminSync {
         return null;
     }
 
+    private static int parseInt(String s) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
     private static TournamentManager.Result saveDefaults(@Nullable Tournament t) {
         if (t == null) return new TournamentManager.Result(false, Component.translatable("duels_ld.tournament.error.none"));
         TournamentConfig.setDefaults(t.settings.copy());
@@ -195,6 +238,8 @@ public final class AdminSync {
                 if (!t.withdrawn.contains(e.id)) v.entrants.add(e.name);
             }
             v.kitCount = TournamentManager.kitCount(t.settings);
+            v.rewardItems = itemLists(t.settings);
+            v.rewardItemsEditable = true;
             v.problems.addAll(t.settings.validate(v.kitCount));
             fields(t, v);
             List<Tournament.AuditEntry> audit = new ArrayList<>(t.audit);
@@ -215,6 +260,7 @@ public final class AdminSync {
             preview.state = Tournament.State.FINISHED;
             fields(preview, v);
             for (AdminView.Field f : v.fields) f.lockedReason = "duels_ld.tournament.admin.locked.preview";
+            v.rewardItems = itemLists(preview.settings);
         }
         for (net.ledok.duels_ld.manager.ArenaManager.Arena arena : net.ledok.duels_ld.manager.ArenaManager.listArenas()) {
             AdminView.ArenaOption o = new AdminView.ArenaOption();
@@ -222,6 +268,7 @@ public final class AdminSync {
             o.ready = net.ledok.duels_ld.manager.ArenaManager.isReadyFor(arena, 1);
             v.arenaOptions.add(o);
         }
+        v.mailAvailable = net.ledok.duels_ld.integration.EdenBridge.mailAvailable();
         long now = System.currentTimeMillis();
         v.scheduleZone = TournamentSchedule.zone().getId();
         for (TournamentSchedule.Entry e : TournamentSchedule.entries()) {
@@ -239,6 +286,7 @@ public final class AdminSync {
             // Scheduled tournaments start at their own time: registrationMinutes doesn't apply to them.
             out.fields.removeIf(f -> f.key.equals("registrationMinutes"));
             out.problems = TournamentSchedule.problems(e);
+            out.rewardItems = itemLists(s == null ? TournamentConfig.defaults() : s);
             v.schedule.add(out);
         }
         List<Tournament> past = new ArrayList<>(TournamentManager.all());
@@ -255,6 +303,12 @@ public final class AdminSync {
             v.history.add(out);
         }
         return v;
+    }
+
+    private static List<List<String>> itemLists(TournamentSettings s) {
+        List<List<String>> out = new ArrayList<>();
+        for (int place = 1; place <= 4; place++) out.add(new ArrayList<>(s.rewardItems(place)));
+        return out;
     }
 
     private static void fields(Tournament t, AdminView v) {

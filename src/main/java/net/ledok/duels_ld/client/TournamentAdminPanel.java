@@ -29,6 +29,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
 import java.time.Instant;
@@ -67,7 +68,8 @@ public final class TournamentAdminPanel {
         {"bans", "bans", "bansPerPlayer", "banSeconds", "pickSeconds"},
         {"timers", "readySeconds", "countdownSeconds", "roundSeconds", "overtimeSeconds", "overtimeHealing", "maxReplays"},
         {"disconnects", "disconnect", "reconnectSeconds"},
-        {"rewards", "rewardCommand", "rewardCommand2", "rewardCommand3", "rewardCommand4"},
+        {"rewards", "rewardCoins1", "rewardCoins2", "rewardCoins3", "rewardCoins4",
+            "rewardCommand", "rewardCommand2", "rewardCommand3", "rewardCommand4"},
     };
 
     // Compact sizes, tuned for Eden's 424 × 288 content area.
@@ -212,6 +214,7 @@ public final class TournamentAdminPanel {
         INSTANCE.controls.clear();
         INSTANCE.textCommits.clear();
         INSTANCE.editing = null;
+        INSTANCE.decoded.clear();
         INSTANCE.pendingFocus = null;
         INSTANCE.root = null;
         INSTANCE.scroll = null;
@@ -498,7 +501,7 @@ public final class TournamentAdminPanel {
      * {@code choicePrefix + key + "." + choice}.
      */
     private record Form(String scope, List<AdminView.Field> fields, boolean active, String labelPrefix, String choicePrefix,
-                        BiConsumer<String, String> sender) {
+                        BiConsumer<String, String> sender, @Nullable Items items) {
         @Nullable
         AdminView.Field field(String key) {
             for (AdminView.Field f : fields) {
@@ -521,13 +524,17 @@ public final class TournamentAdminPanel {
 
     /** The open tournament's settings (or, with none open, the defaults, read-only). */
     private Form mainForm() {
-        return new Form("", view.fields, view.active, L + "field.", L + "choice.", (k, v) -> send("set", k, v));
+        return new Form("", view.fields, view.active, L + "field.", L + "choice.", (k, v) -> send("set", k, v),
+            new Items(view.rewardItems, view.active && view.rewardItemsEditable,
+                (op, place, index) -> send("reward_item_" + op, String.valueOf(place), String.valueOf(index))));
     }
 
     /** A schedule entry's tournament settings. */
     private static Form entryForm(AdminView.ScheduleEntry e) {
         return new Form(e.id + ":", e.fields, true, L + "field.", L + "choice.",
-            (k, v) -> send("schedule_set", e.id + ":" + k, v));
+            (k, v) -> send("schedule_set", e.id + ":" + k, v),
+            new Items(e.rewardItems, true,
+                (op, place, index) -> send("schedule_reward_item_" + op, e.id + ":" + place, String.valueOf(index))));
     }
 
     private static final List<String> DAYS = List.of("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday");
@@ -541,7 +548,7 @@ public final class TournamentAdminPanel {
         meta.add(metaField("time", "time", e.time, List.of()));
         meta.add(metaField("registrationHours", "int", String.valueOf(e.registrationHours), List.of()));
         return new Form(e.id + ":", meta, true, L + "schedule.field.", L + "schedule.",
-            (k, v) -> send("schedule_set", e.id + ":" + k, v));
+            (k, v) -> send("schedule_set", e.id + ":" + k, v), null);
     }
 
     private static AdminView.Field metaField(String key, String type, String value, List<String> choices) {
@@ -626,8 +633,122 @@ public final class TournamentAdminPanel {
         page.item(head);
         for (AdminView.Field f : fields) {
             boolean focused = form.id(f.key).equals(focusKey);
+            if (form.items() != null && f.key.equals("rewardCoins1") && !view.mailAvailable) {
+                page.item(wrapped(Component.translatable(L + "rewards.mail_off"), t.warning(), rowW, HINT_SCALE));
+            }
             page.item(fieldRow(t, rowW, form, f, focused ? draft : null, focused));
+            // Each place's coins row is followed by its reward items.
+            if (form.items() != null && f.key.startsWith("rewardCoins")) {
+                int place = (int) parseLong(f.key.substring("rewardCoins".length()));
+                page.item(itemsRow(t, rowW, form.items(), place));
+            }
         }
+    }
+
+    // ── Reward items ────────────────────────────────────────────────────────
+
+    /** A form's reward items per place (index 0 = place 1) and how to edit them. */
+    private record Items(List<List<String>> lists, boolean editable, ItemSender sender) {
+        List<String> of(int place) {
+            return place >= 1 && place <= lists.size() && lists.get(place - 1) != null ? lists.get(place - 1) : List.of();
+        }
+    }
+
+    private interface ItemSender {
+        /** {@code op}: add (the held item), remove ({@code index}) or clear. */
+        void send(String op, int place, int index);
+    }
+
+    private static final float ITEM_CHIP_W = 22;
+    private static final float ITEM_CHIP_H = 20;
+    /** Decoded stacks by their JSON text (the client's registry access); parsed once per text. */
+    private final Map<String, ItemStack> decoded = new HashMap<>();
+
+    private ItemStack stackOf(String text) {
+        return decoded.computeIfAbsent(text, s -> {
+            var connection = Minecraft.getInstance().getConnection();
+            ItemStack stack = connection == null ? ItemStack.EMPTY
+                : net.ledok.duels_ld.tournament.RewardItems.decode(s, connection.registryAccess());
+            return stack.isEmpty() ? new ItemStack(net.minecraft.world.item.Items.BARRIER) : stack;
+        });
+    }
+
+    /** "Items 2/27 [+ Held item] [Clear]", then one chip per stack (icon + count; click removes it). */
+    private Flex itemsRow(Theme t, float rowW, Items items, int place) {
+        float padL = 6, padR = 4;
+        float innerW = rowW - padL - padR;
+        List<String> list = items.of(place);
+        boolean editable = items.editable();
+
+        Flex top = Flex.row().gap(4).alignItems(Align.CENTER);
+        top.sizing(Sizing.fixed(innerW), Sizing.fixed(CTRL_H));
+        top.item(TextNode.of(Component.translatable(L + "rewards.items", list.size(),
+                net.ledok.duels_ld.tournament.TournamentSettings.MAX_REWARD_ITEMS))
+            .color(editable ? t.ink() : t.inkDim()).shadow(false));
+        top.spacer();
+        Button add = button(t, Component.translatable(L + "rewards.add_held"), Kind.PRIMARY,
+            () -> items.sender().send("add", place, -1));
+        add.tooltip(Component.translatable(L + "rewards.add_held.hint"));
+        add.enabled(editable && list.size() < net.ledok.duels_ld.tournament.TournamentSettings.MAX_REWARD_ITEMS);
+        top.item(add);
+        if (!list.isEmpty()) {
+            Button clear = button(t, Component.translatable(L + "rewards.clear"), Kind.DANGER,
+                () -> items.sender().send("clear", place, -1));
+            clear.enabled(editable);
+            top.item(clear);
+        }
+
+        Flex row = Flex.column().gap(3);
+        row.padding(Insets.of(3, padR, 3, padL));
+        row.sizing(Sizing.fixed(rowW), Sizing.content());
+        row.backgroundFill(t.surfaceAlt());
+        row.item(top);
+        if (list.isEmpty()) {
+            row.item(wrapped(Component.translatable(L + "rewards.no_items"), t.inkDim(), innerW, HINT_SCALE));
+            return row;
+        }
+        int perRow = Math.max(1, (int) ((innerW + 3) / (ITEM_CHIP_W + 3)));
+        Flex line = null;
+        for (int i = 0; i < list.size(); i++) {
+            if (i % perRow == 0) {
+                line = Flex.row().gap(3).alignItems(Align.CENTER);
+                line.sizing(Sizing.fixed(innerW), Sizing.fixed(ITEM_CHIP_H));
+                row.item(line);
+            }
+            line.item(itemChip(t, stackOf(list.get(i)), editable, place, i, items.sender()));
+        }
+        return row;
+    }
+
+    /** A button with the item drawn on top (not pickable, so hover and clicks reach the button). */
+    private CanvasNode itemChip(Theme t, ItemStack stack, boolean editable, int place, int index, ItemSender sender) {
+        Button chip = new Button(ITEM_CHIP_W, ITEM_CHIP_H, Component.empty(), () -> sender.send("remove", place, index));
+        chip.style(chipStyle(t, t.surface(), t.hairline(), editable ? t.danger() : t.hairline(), t.ink()));
+        chip.enabled(editable);
+        chip.tooltip(() -> {
+            List<Component> lines = new ArrayList<>();
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.level != null) {
+                lines.addAll(stack.getTooltipLines(net.minecraft.world.item.Item.TooltipContext.of(mc.level), mc.player,
+                    net.minecraft.world.item.TooltipFlag.Default.NORMAL));
+            } else {
+                lines.add(stack.getHoverName());
+            }
+            if (stack.getCount() > 1) {
+                lines.add(Component.literal("× " + stack.getCount()).withStyle(net.minecraft.ChatFormatting.GRAY));
+            }
+            if (editable) {
+                lines.add(Component.translatable(L + "rewards.remove").withStyle(net.minecraft.ChatFormatting.RED));
+            }
+            return lines;
+        });
+        net.ledok.vectorlib.client.canvas.CanvasGroup group = new net.ledok.vectorlib.client.canvas.CanvasGroup();
+        group.add(chip);
+        net.ledok.vectorlib.client.canvas.ItemStackNode icon =
+            net.ledok.vectorlib.client.canvas.ItemStackNode.of(stack, 3, 2, 16).stackTooltip(false);
+        icon.pickable(false);
+        group.add(icon);
+        return group;
     }
 
     @Nullable
@@ -893,6 +1014,8 @@ public final class TournamentAdminPanel {
                     NumberField number = new NumberField(w, current, null);
                     if (key.equals("registrationHours")) {
                         number.range(1, 144).step(1).wheelNeedsFocus(true);
+                    } else if (key.startsWith("rewardCoins")) {
+                        number.range(0, 10_000_000).step(10).wheelNeedsFocus(true);
                     } else if (key.equals("registrationMinutes")) {
                         number.range(0, 10080).step(5).wheelNeedsFocus(true);
                     } else {
