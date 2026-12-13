@@ -15,6 +15,11 @@ public final class TournamentSettings {
     public enum Progression { NONE, OWN }
     public enum HpMode { FIXED, OWN }
     public enum Disconnect { INSTANT, RECONNECT }
+    /** How 3rd and 4th are decided between the semifinal losers (see {@link Placings}). */
+    public enum ThirdPlace { ROUNDS_THEN_MATCH, ROUNDS, MATCH }
+
+    /** The longest {@link #registrationMinutes}: one week. */
+    public static final int MAX_REGISTRATION_MINUTES = 10080;
 
     /** 0 = unlimited (the bracket grows to the next power of two). */
     public int maxParticipants = 0;
@@ -23,8 +28,15 @@ public final class TournamentSettings {
      * postponed 15 min once, then cancelled); a hand-run one can't be closed with fewer entrants.
      */
     public int minPlayers = 0;
+    /**
+     * Minutes registration stays open after staff open it; then the start works like a scheduled one (start, postpone
+     * or cancel by {@link #minPlayers}). 0 = staff close it by hand. Scheduled tournaments keep their own start.
+     */
+    public int registrationMinutes = 0;
     /** 1, 3 or 5: first to {@code bestOf / 2 + 1} round wins. */
     public int bestOf = 3;
+    /** Rounds record first, a 3rd-place match only on a tie (default); or rounds only; or always a match. */
+    public ThirdPlace thirdPlace = ThirdPlace.ROUNDS_THEN_MATCH;
     public LaunchMode launchMode = LaunchMode.MANUAL;
     /** Auto-Mode: break for a freed arena before its next match. */
     public int breakSeconds = 60;
@@ -66,6 +78,10 @@ public final class TournamentSettings {
 
     /** Optional champion reward: a console command ({@code {player}} = the champion's name); empty = none. */
     public String rewardCommand = "";
+    /** Reward commands for places 2, 3 and 4 ({@code {player}} = their name); empty = none. Shared 3rd: both get 3rd's. */
+    public String rewardCommand2 = "";
+    public String rewardCommand3 = "";
+    public String rewardCommand4 = "";
 
     public int winsNeeded() {
         return bestOf / 2 + 1;
@@ -86,6 +102,10 @@ public final class TournamentSettings {
         if (rewardCommand == null) {
             rewardCommand = "";
         }
+        if (rewardCommand2 == null) rewardCommand2 = "";
+        if (rewardCommand3 == null) rewardCommand3 = "";
+        if (rewardCommand4 == null) rewardCommand4 = "";
+        if (thirdPlace == null) thirdPlace = ThirdPlace.ROUNDS_THEN_MATCH;
         return this;
     }
 
@@ -97,6 +117,7 @@ public final class TournamentSettings {
     public List<String> validate(int kitCount) {
         List<String> problems = new ArrayList<>();
         if (maxParticipants != 0 && maxParticipants < 2) problems.add("max_participants");
+        if (registrationMinutes < 0 || registrationMinutes > MAX_REGISTRATION_MINUTES) problems.add("registration_minutes");
         if (minPlayers < 0 || minPlayers == 1 || (maxParticipants != 0 && minPlayers > maxParticipants)) problems.add("min_players");
         if (!(damageMultiplier >= 0.01 && damageMultiplier <= 10)) problems.add("damage_multiplier");
         if (bestOf != 1 && bestOf != 3 && bestOf != 5) problems.add("best_of");
@@ -125,7 +146,12 @@ public final class TournamentSettings {
         c.includeSkillTree = includeSkillTree;
         c.keepBuffs = keepBuffs;
         c.ownGear = ownGear;
+        c.thirdPlace = thirdPlace;
+        c.rewardCommand2 = rewardCommand2;
+        c.rewardCommand3 = rewardCommand3;
+        c.rewardCommand4 = rewardCommand4;
         c.minPlayers = minPlayers;
+        c.registrationMinutes = registrationMinutes;
         c.damageMultiplier = damageMultiplier;
         c.level = level;
         c.bans = bans;

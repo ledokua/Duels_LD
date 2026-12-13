@@ -1,5 +1,73 @@
 # Changelog
 
+## 1.13.0: places 1–4, per-place rewards, arena picker, schedule in the GUI, several tournaments at once, registration notices (not tested in game)
+
+LeDok's decisions, 2026-12-13:
+- **3rd and 4th place** (setting `thirdPlace`, default `rounds_then_match`):
+  - The two semifinal losers are ranked by their round record over the whole tournament: rounds won minus rounds
+    lost, then rounds won. BYEs, forfeits and staff awards count no rounds.
+  - The one ahead is 3rd at once. Only a tie plays a 3rd-place match (`p3`, Bo as set, kits and own-gear copies like any
+    match). It can run alongside the final, and Auto-Mode starts it too.
+  - `rounds`: never a match; a full tie is a shared 3rd. `match`: always a match.
+  - A semifinal loser who is disqualified or withdrew leaves the other 3rd by walkover.
+  - The tournament finishes only after the 3rd place is settled.
+- **Results:** at the finish, chat lists places 1–4 with each player's rounds won–lost and how 3rd was decided, plus
+  the [Bracket] button. The Eden staff log gets a `tournament.result` line.
+- **Rewards per place:** `rewardCommand2`, `rewardCommand3` and `rewardCommand4` join `rewardCommand`; a shared 3rd
+  gives 3rd's to both. Offline players get theirs at their next login. Paying by Eden mail is planned for later.
+- **Bracket screen:**
+  - the 3rd-place box under the final;
+  - each player's round record ("7–3");
+  - a Results panel once the tournament is finished.
+- **Admin panel:**
+  - **Arena picker:** a searchable drop-down with chips replaces the comma list. Arenas that are missing or not ready
+    show as red chips.
+  - **Schedule tab:** add, edit, enable and delete weekly tournaments, with the full settings form. The schedule is
+    saved to `tournament_schedule.json`, and only settings that differ from the defaults are kept.
+  - Schedule edits go to Eden's staff log as `tournament.schedule`.
+- **Several tournaments at once**, each with its own settings:
+  - A player is in only one tournament that isn't finished. Joining a second one is refused, and the message names the
+    first. The block lasts until the player has left it, been knocked out, or it has ended. Semifinalists stay in until
+    the end, because the 3rd-place match may still be played. Staff `assign` follows the same rule.
+  - Runtime state is keyed by tournament + series (`t3/r1s1`): ready checks, arena reservations, live kits on the
+    bracket and ready timers. Arena reservations and breaks stay global, so an arena used by one tournament is not
+    free for the others. Each tournament counts its own `activeArenas`.
+  - The schedule opens registration even when other tournaments are open. Each occurrence is still made once. The
+    start, postpone and cancel check runs for every tournament in registration that has a start time.
+  - Hub: one event card per open tournament. A player who is in another tournament sees "you are in …" instead of
+    Register.
+  - Broadcasts name the tournament with the match ("Saturday Cup r1s1"). [Bracket] and [Join] buttons carry the
+    tournament id.
+- **Commands:**
+  - `/duel tournament join [id]`: with no id it joins the only tournament in registration. If there are several, it
+    lists them with [Join] buttons.
+  - `leave` leaves the player's own tournament.
+  - `bracket [id]` and `chat [id]` show the player's own tournament, else the newest.
+  - Staff put the id first: `/duel tournament t3 open|close|cancel|pause|resume|settings|set|start|award|restart|dq`.
+    Without an id these still work when exactly one tournament is open. `dq <player>` without an id uses the
+    player's own tournament.
+  - `/duel tournament list` shows the open tournaments. Ids are suggested.
+- **Admin panel:**
+  - A tournament picker at the top, with a [New] button that creates another draft.
+  - The choice is kept per staff member on the server.
+  - Every action carries the tournament id: a new trailing field in the action payload. Older clients still work and
+    act on the tournament their panel shows.
+- **Bracket screen:** with two or more open tournaments, a switcher in the header. Watchers are per tournament.
+  Opened without an id, it shows the player's own tournament, else the newest.
+- **`registrationMinutes`** (0 = staff close by hand; max 10080): when staff open registration, it ends that many
+  minutes later. Then the scheduled start, postpone and cancel rules apply. Scheduled tournaments keep their own start.
+  In the panel it sits in Format. It is locked for scheduled tournaments and once registration is open.
+- **Registration notices** go to every online player who isn't in a tournament:
+  - when registration opens: a chat line with the time left ("ends in 2 h 15 min") and [Join], plus a toast with a
+    bell (its own toast slot, new payload `tournament_toast`). Players already in a tournament get the plain
+    announcement, without [Join];
+  - reminders 60, 15 and 5 minutes before the end. Only reminders still ahead when registration opened are sent. Sent
+    reminders are saved (`remindersSent`), so a restart doesn't repeat them;
+  - about 5 s after login, once per open registration.
+- Saves from before keep loading; the new fields default.
+- Unit tests: `PlacingsTest` (7), `MultiTournamentTest` (8: the one-tournament rule, series keys, reminder times,
+  time text, `registrationMinutes`).
+
 ## 1.12.0: hub event cards, damage multiplier, minimum players, scheduled tournaments (not tested in game)
 
 LeDok's requests, relayed by Eden_LD on 2026-12-13:

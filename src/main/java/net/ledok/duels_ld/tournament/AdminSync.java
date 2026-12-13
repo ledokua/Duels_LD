@@ -28,6 +28,8 @@ public final class AdminSync {
     /** Eden Moderation section id (same on the client). */
     public static final String SECTION_ID = "duels_ld:tournaments";
     private static final Set<UUID> WATCHERS = new HashSet<>();
+    /** Staff member → the tournament their panel shows (kept across rebuilds and reopenings until the server stops). */
+    private static final Map<UUID, String> SELECTED = new java.util.HashMap<>();
 
     private AdminSync() {
     }
@@ -45,6 +47,16 @@ public final class AdminSync {
 
     static void clear() {
         WATCHERS.clear();
+        SELECTED.clear();
+    }
+
+    /** The staff member's selected tournament if it is still open, else the newest open one, or null. */
+    @Nullable
+    static Tournament selected(UUID staff) {
+        Tournament t = TournamentManager.get(SELECTED.get(staff));
+        if (t != null && !t.state.isOver()) return t;
+        List<Tournament> open = TournamentManager.open();
+        return open.isEmpty() ? null : open.get(open.size() - 1);
     }
 
     public static boolean isStaff(ServerPlayer player) {
@@ -72,12 +84,15 @@ public final class AdminSync {
     }
 
     private static void send(ServerPlayer player, boolean open) {
-        ServerPlayNetworking.send(player, new AdminSyncPayload(open, build().toJson()));
+        ServerPlayNetworking.send(player, new AdminSyncPayload(open, build(player.getUUID()).toJson()));
     }
 
     private static void onAction(ServerPlayer player, AdminActionPayload p) {
         if (!isStaff(player)) return;
         MinecraftServer server = player.server;
+        // The action's tournament; older clients don't send it: the one this panel shows.
+        Tournament t = TournamentManager.get(p.tournament());
+        if (t == null || t.state.isOver()) t = selected(player.getUUID());
         TournamentManager.Result result = switch (p.action()) {
             case "subscribe" -> {
                 WATCHERS.add(player.getUUID());
@@ -88,17 +103,43 @@ public final class AdminSync {
                 WATCHERS.remove(player.getUUID());
                 yield null;
             }
-            case "create" -> TournamentManager.create(player, p.value());
-            case "open" -> TournamentManager.open(server);
-            case "close" -> TournamentManager.close(server);
-            case "cancel" -> TournamentManager.cancel(server);
-            case "pause" -> TournamentManager.pause(server, player, true);
-            case "resume" -> TournamentManager.pause(server, player, false);
-            case "set" -> TournamentManager.set(player, p.key(), p.value());
-            case "save_defaults" -> saveDefaults();
+            case "select" -> {
+                Tournament chosen = TournamentManager.get(p.value());
+                if (chosen != null) SELECTED.put(player.getUUID(), chosen.id);
+                send(player, false);
+                yield null;
+            }
+            case "create" -> {
+                Tournament created = TournamentManager.createNew(player, p.value());
+                SELECTED.put(player.getUUID(), created.id);
+                send(player, false);
+                yield new TournamentManager.Result(true, Component.translatable("duels_ld.tournament.created",
+                        created.displayName(), created.id));
+            }
+            case "open" -> TournamentManager.openRegistration(server, t);
+            case "close" -> TournamentManager.close(server, t);
+            case "cancel" -> TournamentManager.cancel(server, t);
+            case "pause" -> TournamentManager.pause(server, player, t, true);
+            case "resume" -> TournamentManager.pause(server, player, t, false);
+            case "set" -> TournamentManager.set(player, t, p.key(), p.value());
+            case "save_defaults" -> saveDefaults(t);
+            case "schedule_add" -> schedule(server, player, "add", TournamentSchedule.add(), null);
+            case "schedule_remove" -> schedule(server, player, "remove " + p.key(), p.key(), TournamentSchedule.remove(p.key()));
+            case "schedule_zone" -> schedule(server, player, "zone = " + p.value(), "", TournamentSchedule.setZone(p.value()));
+            case "schedule_set" -> {
+                // key = "<entry id>:<field>"; meta fields (enabled, name, day, time, registrationHours) or a setting.
+                int colon = p.key().indexOf(':');
+                if (colon < 0) yield null;
+                String id = p.key().substring(0, colon);
+                String field = p.key().substring(colon + 1);
+                String error = java.util.Set.of("enabled", "name", "day", "time", "registrationHours").contains(field)
+                        ? TournamentSchedule.setMeta(id, field, p.value())
+                        : TournamentSchedule.setSetting(id, field, p.value());
+                yield schedule(server, player, id + " " + field + " = " + p.value(), id, error);
+            }
             case "bracket" -> {
-                Tournament t = TournamentManager.latest();
-                if (t != null) BracketSync.open(player, t);
+                Tournament shown = t != null ? t : TournamentManager.newest();
+                if (shown != null) BracketSync.open(player, shown);
                 yield null;
             }
             default -> null;
@@ -110,19 +151,44 @@ public final class AdminSync {
         }
     }
 
-    private static TournamentManager.Result saveDefaults() {
-        Tournament t = TournamentManager.active();
+    /** After a schedule edit: refresh the panels and the hub cards, log it; a refusal resends so the field snaps back. */
+    private static TournamentManager.Result schedule(MinecraftServer server, ServerPlayer admin, String what, String id,
+                                                     @Nullable String error) {
+        if (error != null) {
+            send(admin, false);
+            return new TournamentManager.Result(false, Component.translatable("duels_ld.tournament." + error));
+        }
+        net.ledok.duels_ld.integration.EdenBridge.staffAudit(server, admin, "tournament.schedule", null, what);
+        changed(server);
+        TournamentManager.eventsChanged();
+        return null;
+    }
+
+    private static TournamentManager.Result saveDefaults(@Nullable Tournament t) {
         if (t == null) return new TournamentManager.Result(false, Component.translatable("duels_ld.tournament.error.none"));
         TournamentConfig.setDefaults(t.settings.copy());
         return new TournamentManager.Result(true, Component.translatable("duels_ld.tournament.admin.defaults_saved"));
     }
 
-    static AdminView build() {
+    static AdminView build(UUID staff) {
         AdminView v = new AdminView();
-        Tournament t = TournamentManager.active();
+        for (Tournament x : TournamentManager.open()) {
+            AdminView.Choice c = new AdminView.Choice();
+            c.id = x.id;
+            c.name = x.displayName();
+            c.state = x.state.name();
+            for (Tournament.Entrant e : x.entrants) {
+                if (!x.withdrawn.contains(e.id)) c.entrants++;
+            }
+            v.tournaments.add(c);
+        }
+        Tournament t = selected(staff);
         if (t != null) {
+            // Pin what is shown, so a tournament created later doesn't move this panel to it.
+            SELECTED.put(staff, t.id);
             v.active = true;
             v.id = t.id;
+            v.selected = t.id;
             v.name = t.displayName();
             v.state = t.state.name();
             for (Tournament.Entrant e : t.entrants) {
@@ -150,6 +216,31 @@ public final class AdminSync {
             fields(preview, v);
             for (AdminView.Field f : v.fields) f.lockedReason = "duels_ld.tournament.admin.locked.preview";
         }
+        for (net.ledok.duels_ld.manager.ArenaManager.Arena arena : net.ledok.duels_ld.manager.ArenaManager.listArenas()) {
+            AdminView.ArenaOption o = new AdminView.ArenaOption();
+            o.id = arena.name;
+            o.ready = net.ledok.duels_ld.manager.ArenaManager.isReadyFor(arena, 1);
+            v.arenaOptions.add(o);
+        }
+        long now = System.currentTimeMillis();
+        v.scheduleZone = TournamentSchedule.zone().getId();
+        for (TournamentSchedule.Entry e : TournamentSchedule.entries()) {
+            AdminView.ScheduleEntry out = new AdminView.ScheduleEntry();
+            out.id = e.id();
+            out.name = e.name();
+            out.enabled = e.enabled();
+            out.day = e.day().name();
+            out.time = e.time().toString();
+            out.registrationHours = e.registrationHours();
+            out.nextStart = TournamentSchedule.nextStart(e, now);
+            out.opensAt = out.nextStart - e.registrationHours() * 3_600_000L;
+            TournamentSettings s = TournamentSchedule.settingsOf(e);
+            out.fields = settingFields(s == null ? TournamentConfig.defaults() : s, key -> null);
+            // Scheduled tournaments start at their own time: registrationMinutes doesn't apply to them.
+            out.fields.removeIf(f -> f.key.equals("registrationMinutes"));
+            out.problems = TournamentSchedule.problems(e);
+            v.schedule.add(out);
+        }
         List<Tournament> past = new ArrayList<>(TournamentManager.all());
         past.removeIf(x -> !x.state.isOver());
         past.sort(Comparator.comparingLong((Tournament x) -> x.finishedAt).reversed());
@@ -167,27 +258,41 @@ public final class AdminSync {
     }
 
     private static void fields(Tournament t, AdminView v) {
-        Map<String, String> values = SettingsEditor.values(t.settings);
         boolean draft = t.state == Tournament.State.DRAFT || t.state == Tournament.State.REGISTRATION;
         boolean running = t.state == Tournament.State.RUNNING || t.state == Tournament.State.PAUSED;
-        for (Map.Entry<String, String> e : values.entrySet()) {
+        v.fields.addAll(settingFields(t.settings, key -> {
+            boolean live = TournamentManager.isLiveKey(key);
+            if (!draft && !(running && live)) return t.state.isOver() ? "over" : "running";
+            // The registration clock is set when registration opens; scheduled ones use the schedule's start.
+            if (key.equals("registrationMinutes")) {
+                if (!t.scheduleId.isEmpty()) return "scheduled";
+                if (t.state == Tournament.State.REGISTRATION) return "registration_open";
+            }
+            return null;
+        }));
+    }
+
+    /** The settings as panel fields; {@code stateLock} may lock a key first (else the combination rules apply). */
+    static List<AdminView.Field> settingFields(TournamentSettings s, java.util.function.Function<String, String> stateLock) {
+        List<AdminView.Field> out = new ArrayList<>();
+        for (Map.Entry<String, String> e : SettingsEditor.values(s).entrySet()) {
             AdminView.Field f = new AdminView.Field();
             f.key = e.getKey();
             f.value = e.getValue();
             f.type = typeOf(e.getKey());
             f.choices = SettingsEditor.choices(e.getKey());
-            String locked = lockedReason(t, e.getKey(), draft, running);
+            String locked = stateLock.apply(e.getKey());
+            if (locked == null) locked = comboLock(s, e.getKey());
             f.editable = locked == null;
             f.lockedReason = locked == null ? "" : "duels_ld.tournament.admin.locked." + locked;
-            v.fields.add(f);
+            out.add(f);
         }
+        return out;
     }
 
+    /** Keys a combination of settings makes meaningless (spec's forced combinations). */
     @Nullable
-    private static String lockedReason(Tournament t, String key, boolean draft, boolean running) {
-        boolean live = TournamentManager.isLiveKey(key);
-        if (!draft && !(running && live)) return t.state.isOver() ? "over" : "running";
-        TournamentSettings s = t.settings;
+    private static String comboLock(TournamentSettings s, String key) {
         if (s.progression == TournamentSettings.Progression.NONE && (key.equals("includeSkillTree") || key.equals("hpMode"))) {
             return "no_progression";
         }

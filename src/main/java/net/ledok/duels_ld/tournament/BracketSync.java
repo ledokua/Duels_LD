@@ -24,13 +24,13 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Server side of the bracket screen: who watches it, building {@link BracketView}, live pushes, and the staff actions
- * with spec §4's double warning for Start Match.
+ * Server side of the bracket screen: who watches which tournament, building {@link BracketView}, live pushes, and the
+ * staff actions with spec §4's double warning for Start Match.
  */
 public final class BracketSync {
-    /** Players with the bracket screen open. */
-    private static final Set<UUID> WATCHERS = new HashSet<>();
-    /** Kits and round of running series (series id → live info), for the match boxes. */
+    /** Players with the bracket screen open → the tournament id they watch. */
+    private static final Map<UUID, String> WATCHERS = new HashMap<>();
+    /** Kits and round of running series ({@link SeriesKey} → live info), for the match boxes. */
     private static final Map<String, Live> LIVE = new HashMap<>();
     /** Staff member → the series their last check_start warned about, and when (the second step must follow). */
     private static final Map<UUID, Pending> PENDING = new HashMap<>();
@@ -41,7 +41,7 @@ public final class BracketSync {
     private record Live(int round, String kitA, String iconA, String kitB, String iconB) {
     }
 
-    private record Pending(String series, long at, List<String> options) {
+    private record Pending(String tournament, String series, long at, List<String> options) {
     }
 
     private BracketSync() {
@@ -52,15 +52,22 @@ public final class BracketSync {
         PayloadTypeRegistry.playS2C().register(BracketWarningPayload.TYPE, BracketWarningPayload.CODEC);
         PayloadTypeRegistry.playC2S().register(BracketViewPayload.TYPE, BracketViewPayload.CODEC);
         PayloadTypeRegistry.playC2S().register(BracketActionPayload.TYPE, BracketActionPayload.CODEC);
+        PayloadTypeRegistry.playS2C().register(net.ledok.duels_ld.tournament.net.TournamentToastPayload.TYPE,
+                net.ledok.duels_ld.tournament.net.TournamentToastPayload.CODEC);
     }
 
     public static void init() {
         ServerPlayNetworking.registerGlobalReceiver(BracketViewPayload.TYPE, (payload, context) -> {
             ServerPlayer player = context.player();
             if (payload.subscribe()) {
-                WATCHERS.add(player.getUUID());
-                Tournament t = TournamentManager.latest();
-                if (t != null) send(player, t, false);
+                // A named tournament (the header switcher), else the one already watched, else own / newest.
+                Tournament t = TournamentManager.get(payload.tournament());
+                if (t == null) t = TournamentManager.get(WATCHERS.get(player.getUUID()));
+                if (t == null) t = TournamentManager.defaultFor(player.getUUID());
+                if (t != null) {
+                    WATCHERS.put(player.getUUID(), t.id);
+                    send(player, t, false);
+                }
             } else {
                 WATCHERS.remove(player.getUUID());
             }
@@ -72,10 +79,13 @@ public final class BracketSync {
             PENDING.remove(handler.getPlayer().getUUID());
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
-            if (server.getTickCount() % 20 == 0 && !WATCHERS.isEmpty() && (dirty || hasTimers())) {
+            if (server.getTickCount() % 20 == 0 && !WATCHERS.isEmpty()) {
+                boolean all = dirty;
                 dirty = false;
-                Tournament t = TournamentManager.latest();
-                if (t != null) pushAll(server, t);
+                for (String id : new HashSet<>(WATCHERS.values())) {
+                    Tournament t = TournamentManager.get(id);
+                    if (t != null && (all || hasTimers(t))) pushAll(server, t);
+                }
             }
         });
     }
@@ -86,11 +96,12 @@ public final class BracketSync {
         PENDING.clear();
     }
 
-    private static boolean hasTimers() {
-        if (!SeriesRunner.breaks().isEmpty()) return true;
-        Tournament t = TournamentManager.active();
-        if (t == null || t.bracket == null) return false;
-        for (List<Series> round : t.bracket.rounds) {
+    private static boolean hasTimers(Tournament t) {
+        for (SeriesRunner.Break b : SeriesRunner.breaks().values()) {
+            if (b.tournamentId().equals(t.id)) return true;
+        }
+        if (t.bracket == null || t.state.isOver()) return false;
+        for (List<Series> round : t.bracket.roundsWithThird()) {
             for (Series s : round) {
                 if (s.status == Series.Status.CONFIRMING) return true;
             }
@@ -101,21 +112,25 @@ public final class BracketSync {
     /** Opens the screen for a player whose client has Duels 1.11.0+; false = use the chat view. */
     public static boolean open(ServerPlayer player, Tournament t) {
         if (!ServerPlayNetworking.canSend(player, BracketSyncPayload.TYPE)) return false;
-        WATCHERS.add(player.getUUID());
+        WATCHERS.put(player.getUUID(), t.id);
         send(player, t, true);
         return true;
     }
 
-    /** Something changed: every watcher gets the new bracket. */
+    /** Something changed: the watchers of that tournament get the new bracket (everyone: the switcher lists change). */
     static void changed(MinecraftServer server, Tournament t) {
-        if (!WATCHERS.isEmpty()) pushAll(server, t);
+        if (WATCHERS.isEmpty()) return;
+        pushAll(server, t);
+        // Another tournament's state or name changed: the others' switchers show it on the next second.
+        if (WATCHERS.values().stream().anyMatch(id -> !id.equals(t.id))) dirty = true;
     }
 
     private static void pushAll(MinecraftServer server, Tournament t) {
-        for (UUID id : new ArrayList<>(WATCHERS)) {
-            ServerPlayer p = server.getPlayerList().getPlayer(id);
+        for (Map.Entry<UUID, String> e : new ArrayList<>(WATCHERS.entrySet())) {
+            if (!e.getValue().equals(t.id)) continue;
+            ServerPlayer p = server.getPlayerList().getPlayer(e.getKey());
             if (p == null) {
-                WATCHERS.remove(id);
+                WATCHERS.remove(e.getKey());
             } else {
                 send(p, t, false);
             }
@@ -128,12 +143,12 @@ public final class BracketSync {
 
     /** A round's kits were lent: the match box shows them. */
     public static void onRoundLive(TournamentRound run, String kitA, String iconA, String kitB, String iconB) {
-        LIVE.put(run.seriesId, new Live(run.round, kitA, iconA, kitB, iconB));
+        LIVE.put(SeriesKey.of(run.tournamentId, run.seriesId), new Live(run.round, kitA, iconA, kitB, iconB));
         dirty = true;
     }
 
-    static void onSeriesOver(String seriesId) {
-        LIVE.remove(seriesId);
+    static void onSeriesOver(String seriesKey) {
+        LIVE.remove(seriesKey);
     }
 
     static BracketView build(Tournament t, ServerPlayer viewer) {
@@ -148,6 +163,12 @@ public final class BracketSync {
         v.viewer = viewer.getUUID().toString();
         v.champion = t.champion == null ? "" : t.nameOf(t.champion);
         v.entrants = t.entrants.size();
+        // The header switcher: every open tournament players can see (drafts only for staff), plus this one.
+        for (Tournament x : TournamentManager.open()) {
+            if (x.state == Tournament.State.DRAFT && !v.staff && !x.id.equals(t.id)) continue;
+            v.tournaments.add(choice(x));
+        }
+        if (v.tournaments.stream().noneMatch(c -> c.id.equals(t.id))) v.tournaments.add(0, choice(t));
         long now = System.currentTimeMillis();
         for (Map.Entry<String, SeriesRunner.Break> e : SeriesRunner.breaks().entrySet()) {
             if (!e.getValue().tournamentId().equals(t.id)) continue;
@@ -160,30 +181,54 @@ public final class BracketSync {
         if (t.bracket == null) return v;
         for (List<Series> round : t.bracket.rounds) {
             List<BracketView.Match> out = new ArrayList<>();
-            for (Series s : round) {
-                BracketView.Match m = new BracketView.Match();
-                m.id = s.id;
-                m.round = s.round;
-                m.index = s.index;
-                m.status = s.status.name();
-                m.winner = s.winner;
-                m.reason = s.reason;
-                m.arena = s.arena == null ? "" : s.arena;
-                m.canRestart = !t.state.isOver() && t.bracket.canReopen(s) && (s.isStarted() || s.isCompleted());
-                Live live = LIVE.get(s.id);
-                if (s.status == Series.Status.IN_PROGRESS) {
-                    m.liveRound = live != null ? live.round : Math.max(1, s.rounds.size() + 1);
-                }
-                if (s.status == Series.Status.CONFIRMING) {
-                    m.readySecondsLeft = (int) Math.max(0, (SeriesRunner.readyDeadline(s.id) - now + 999) / 1000);
-                }
-                m.a = side(t, s, Series.SIDE_A, live);
-                m.b = side(t, s, Series.SIDE_B, live);
-                out.add(m);
-            }
+            for (Series s : round) out.add(match(t, s, now));
             v.rounds.add(out);
         }
+        if (t.bracket.third != null) v.thirdPlace = match(t, t.bracket.third, now);
+        if (t.state == Tournament.State.FINISHED) {
+            UUID[] who = {t.champion, t.second, t.third, t.fourth};
+            for (int i = 0; i < who.length; i++) {
+                if (who[i] == null) continue;
+                BracketView.Placing p = new BracketView.Placing();
+                p.place = i == 3 && t.thirdShared ? 3 : i + 1;
+                p.name = t.nameOf(who[i]);
+                p.uuid = who[i].toString();
+                p.record = Placings.record(t.bracket, who[i]).toString();
+                v.placings.add(p);
+            }
+            v.thirdHow = t.thirdHow;
+        }
         return v;
+    }
+
+    private static BracketView.Choice choice(Tournament t) {
+        BracketView.Choice c = new BracketView.Choice();
+        c.id = t.id;
+        c.name = t.displayName();
+        c.state = t.state.name();
+        return c;
+    }
+
+    private static BracketView.Match match(Tournament t, Series s, long now) {
+        BracketView.Match m = new BracketView.Match();
+        m.id = s.id;
+        m.round = s.round;
+        m.index = s.index;
+        m.status = s.status.name();
+        m.winner = s.winner;
+        m.reason = s.reason;
+        m.arena = s.arena == null ? "" : s.arena;
+        m.canRestart = !t.state.isOver() && t.bracket.canReopen(s) && (s.isStarted() || s.isCompleted());
+        Live live = LIVE.get(SeriesKey.of(t, s));
+        if (s.status == Series.Status.IN_PROGRESS) {
+            m.liveRound = live != null ? live.round : Math.max(1, s.rounds.size() + 1);
+        }
+        if (s.status == Series.Status.CONFIRMING) {
+            m.readySecondsLeft = (int) Math.max(0, (SeriesRunner.readyDeadline(SeriesKey.of(t, s)) - now + 999) / 1000);
+        }
+        m.a = side(t, s, Series.SIDE_A, live);
+        m.b = side(t, s, Series.SIDE_B, live);
+        return m;
     }
 
     private static BracketView.Side side(Tournament t, Series s, int side, @Nullable Live live) {
@@ -193,6 +238,7 @@ public final class BracketSync {
         if (id != null) {
             out.name = t.nameOf(id);
             out.uuid = id.toString();
+            if (t.bracket != null) out.record = Placings.record(t.bracket, id).toString();
         }
         out.out = s.isForfeit(side) || t.withdrawn.contains(id);
         out.score = side == Series.SIDE_A ? s.scoreA : s.scoreB;
@@ -208,14 +254,18 @@ public final class BracketSync {
     private static void onAction(ServerPlayer player, BracketActionPayload p) {
         if (!StaffRights.isStaff(player)) return;
         MinecraftServer server = player.server;
+        // The tournament on the screen; older clients don't send it: the one this player watches.
+        Tournament t = TournamentManager.get(p.tournament());
+        if (t == null) t = TournamentManager.get(WATCHERS.get(player.getUUID()));
+        if (t == null) t = TournamentManager.single();
         TournamentManager.Result result = switch (p.action()) {
-            case "check_start" -> checkStart(server, player, p.series());
-            case "start" -> confirmedStart(server, player, p.series(), p.arg());
-            case "award" -> TournamentManager.award(server, player, p.series(), p.side(), "bracket");
-            case "restart" -> TournamentManager.restart(player, p.series(), "bracket");
-            case "dq" -> disqualify(server, player, p.series(), p.side());
-            case "pause" -> TournamentManager.pause(server, player, true);
-            case "resume" -> TournamentManager.pause(server, player, false);
+            case "check_start" -> checkStart(server, player, t, p.series());
+            case "start" -> confirmedStart(server, player, t, p.series(), p.arg());
+            case "award" -> TournamentManager.award(server, player, t, p.series(), p.side(), "bracket");
+            case "restart" -> TournamentManager.restart(player, t, p.series(), "bracket");
+            case "dq" -> disqualify(server, player, t, p.series(), p.side());
+            case "pause" -> TournamentManager.pause(server, player, t, true);
+            case "resume" -> TournamentManager.pause(server, player, t, false);
             default -> null;
         };
         if (result != null) {
@@ -223,23 +273,23 @@ public final class BracketSync {
         }
     }
 
-    private static TournamentManager.Result disqualify(MinecraftServer server, ServerPlayer admin, String seriesId, int side) {
-        Tournament t = TournamentManager.active();
+    private static TournamentManager.Result disqualify(MinecraftServer server, ServerPlayer admin, @Nullable Tournament t,
+                                                       String seriesId, int side) {
         Series s = t == null || t.bracket == null ? null : t.bracket.find(seriesId);
         UUID id = s == null ? null : s.player(side);
         if (id == null) return TournamentManager.Result.fail(Component.translatable("duels_ld.tournament.error.side_empty", seriesId));
-        return TournamentManager.disqualify(server, admin, id, "bracket");
+        return TournamentManager.disqualify(server, admin, t, id, "bracket");
     }
 
     /** Start Match: start now when nothing is wrong, else send the warning (step 1 of 2) and wait for the choice. */
     @Nullable
-    private static TournamentManager.Result checkStart(MinecraftServer server, ServerPlayer admin, String seriesId) {
-        Tournament t = TournamentManager.active();
+    private static TournamentManager.Result checkStart(MinecraftServer server, ServerPlayer admin, @Nullable Tournament t,
+                                                       String seriesId) {
         Series s = t == null || t.bracket == null ? null : t.bracket.find(seriesId);
         if (s == null) return TournamentManager.Result.fail(Component.translatable("duels_ld.tournament.error.no_series", seriesId));
         List<SeriesRunner.Problem> problems = SeriesRunner.check(server, t, s);
         if (problems.isEmpty()) {
-            return TournamentManager.start(server, admin, seriesId, false, "");
+            return TournamentManager.start(server, admin, t, seriesId, false, "");
         }
         List<Component> reasons = new ArrayList<>();
         for (SeriesRunner.Problem problem : problems) {
@@ -256,7 +306,7 @@ public final class BracketSync {
         } else if (problems.stream().allMatch(pr -> pr.forceable)) {
             options.add("force");
         }
-        PENDING.put(admin.getUUID(), new Pending(seriesId, System.currentTimeMillis(), List.copyOf(options)));
+        PENDING.put(admin.getUUID(), new Pending(t.id, seriesId, System.currentTimeMillis(), List.copyOf(options)));
         ServerPlayNetworking.send(admin, new BracketWarningPayload(seriesId, reasons, options, present));
         return null;
     }
@@ -272,17 +322,18 @@ public final class BracketSync {
         return Component.translatable(key, t.nameOf(s.a), t.nameOf(s.b));
     }
 
-    private static TournamentManager.Result confirmedStart(MinecraftServer server, ServerPlayer admin, String seriesId, String arg) {
+    private static TournamentManager.Result confirmedStart(MinecraftServer server, ServerPlayer admin, @Nullable Tournament t,
+                                                           String seriesId, String arg) {
         Pending pending = PENDING.remove(admin.getUUID());
         String choice = arg.startsWith("assign:") ? "assign" : arg;
-        if (pending == null || !pending.series().equals(seriesId)
+        if (pending == null || t == null || !pending.tournament().equals(t.id) || !pending.series().equals(seriesId)
                 || System.currentTimeMillis() - pending.at() > CONFIRM_WINDOW_MS || !pending.options().contains(choice)) {
             return TournamentManager.Result.fail(Component.translatable("duels_ld.tournament.warn.expired"));
         }
         return switch (choice) {
-            case "force" -> TournamentManager.start(server, admin, seriesId, true, "bracket: forced after 2 warnings");
-            case "bye" -> TournamentManager.fillSlot(server, admin, seriesId, null);
-            case "assign" -> TournamentManager.fillSlot(server, admin, seriesId, arg.substring("assign:".length()).trim());
+            case "force" -> TournamentManager.start(server, admin, t, seriesId, true, "bracket: forced after 2 warnings");
+            case "bye" -> TournamentManager.fillSlot(server, admin, t, seriesId, null);
+            case "assign" -> TournamentManager.fillSlot(server, admin, t, seriesId, arg.substring("assign:".length()).trim());
             default -> TournamentManager.Result.fail(Component.translatable("duels_ld.tournament.warn.expired"));
         };
     }

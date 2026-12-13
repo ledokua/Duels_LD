@@ -13,7 +13,8 @@ import java.util.UUID;
 /**
  * Scheduled tournaments (LeDok 2026-12-13): opens registration from {@link TournamentSchedule}, and at the start time
  * draws the bracket when at least {@code minPlayers} registered players are online. Too few: postponed 15 min once,
- * then cancelled and the registered players are told.
+ * then cancelled and the registered players are told. The same start rules apply to every tournament in registration
+ * with a start time (also hand-opened ones with {@code registrationMinutes}); several may run at once.
  */
 final class TournamentAuto {
     static final long POSTPONE_MS = 15 * 60_000L;
@@ -24,16 +25,17 @@ final class TournamentAuto {
     /** Every 5 s on the server thread. */
     static void tick(MinecraftServer server) {
         long now = System.currentTimeMillis();
-        Tournament active = TournamentManager.active();
-        if (active != null && active.startsAt > 0 && active.state == Tournament.State.REGISTRATION && now >= active.startsAt) {
-            startOrPostpone(server, active);
-            return;
+        for (Tournament t : TournamentManager.inRegistration()) {
+            if (t.startsAt <= 0) continue;
+            if (now >= t.startsAt) {
+                startOrPostpone(server, t);
+            } else {
+                TournamentNotices.remind(server, t, now);
+            }
         }
-        if (active != null) return;
         for (TournamentSchedule.Occurrence o : TournamentSchedule.upcoming(now)) {
             if (now < o.opensAt() || alreadyMade(o)) continue;
             openScheduled(server, o);
-            return;
         }
     }
 
@@ -50,21 +52,16 @@ final class TournamentAuto {
     private static void openScheduled(MinecraftServer server, TournamentSchedule.Occurrence o) {
         TournamentSettings settings = TournamentSchedule.settingsOf(o.entry());
         if (settings == null) return;
-        TournamentManager.Result created = TournamentManager.create(null, o.entry().name());
-        Tournament t = TournamentManager.active();
-        if (!created.ok() || t == null) {
-            DuelsLdMod.LOGGER.warn("[Duels] Scheduled tournament '{}' not created: {}", o.entry().id(), created.message().getString());
-            return;
-        }
+        Tournament t = TournamentManager.createNew(null, o.entry().name());
         t.settings = settings;
         t.scheduleId = o.entry().id();
         t.startsAt = o.startsAt();
         t.scheduledFor = o.startsAt();
         TournamentManager.saveNow(t);
-        TournamentManager.Result opened = TournamentManager.open(server);
+        TournamentManager.Result opened = TournamentManager.openRegistration(server, t);
         DuelsLdMod.LOGGER.info("[Duels] Scheduled tournament '{}' ({}) opened: {}", o.entry().id(), t.id, opened.message().getString());
         if (!opened.ok()) {
-            TournamentManager.cancel(server);
+            TournamentManager.cancel(server, t);
         }
     }
 
@@ -83,7 +80,7 @@ final class TournamentAuto {
             }
             t.startsAt = 0;
             TournamentManager.saveNow(t);
-            TournamentManager.Result closed = TournamentManager.close(server);
+            TournamentManager.Result closed = TournamentManager.close(server, t);
             DuelsLdMod.LOGGER.info("[Duels] Scheduled tournament {} started: {}", t.id, closed.message().getString());
             return;
         }
@@ -96,7 +93,7 @@ final class TournamentAuto {
             return;
         }
         List<UUID> registered = new ArrayList<>(online);
-        TournamentManager.cancel(server);
+        TournamentManager.cancel(server, t);
         Component line = Component.translatable("duels_ld.tournament.auto.cancelled_few", t.displayName(), online.size(), needed)
                 .withStyle(ChatFormatting.RED);
         for (UUID id : registered) {

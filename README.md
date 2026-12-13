@@ -115,20 +115,38 @@ refunds them. The stakes sit in a crash-safe duel bank, and every number is in
 1v1 single elimination, Bo1/3/5, with rental kits, bans and blind picks (Eden 1.3.159+) or own gear (copies, Eden
 1.3.164+). Plan and rules: `docs/PLAN-tournament.md`.
 
+Several tournaments can be open at once (1.13.0+), each with its own settings. A player is in only one tournament
+that isn't finished. They can join another after they have left, been knocked out, or the first one has ended.
+Semifinalists count as in until the end.
+
 **Players:**
-- `/duel tournament join|leave`
-- `/duel tournament bracket` opens the bracket screen; `/duel tournament chat` shows the chat version.
+- `/duel tournament join [id]`: with no id, it joins the only tournament in registration. If there are several, it
+  lists them with [Join] buttons.
+- `/duel tournament leave` leaves your own tournament.
+- `/duel tournament bracket [id]` opens the bracket screen (default: your own tournament, else the newest). With
+  several open, the header has a switcher. `/duel tournament chat [id]` shows the chat version.
 - `/duel tournament ready accept|decline`
-- With Eden 1.3.163+, the tournament is also a card in the hub's Activities tab (Register / Leave / Ready / Bracket).
+- With Eden 1.3.163+, each open tournament is a card in the hub's Activities tab (Register / Leave / Ready / Bracket).
   Home shows a card while registration is open and when your match is ready.
+- Players who aren't in a tournament get a notice with [Join] and a toast in these cases:
+  - when registration opens;
+  - 60, 15 and 5 minutes before it ends;
+  - about 5 s after login while registration is open.
 
 **Staff** (node `duels_ld.tournament.admin`, or op):
-- The Moderation window's **Tournaments** section (Eden 1.3.162+), or `/duel tournament admin`.
-- `/duel tournament create|settings|set <key> <value>|open|close|cancel|pause|resume`
-- `/duel tournament start <match> [force [reason]]`, `award <match> <a|b> [reason]`, `restart <match>`, `dq <player>`
+- The Moderation window's **Tournaments** section (Eden 1.3.162+), or `/duel tournament admin`. A picker at the top
+  chooses the tournament, and [New] creates another draft.
+- `/duel tournament create [name]`, `list`
+- `/duel tournament [id] settings|set <key> <value>|open|close|cancel|pause|resume`
+- `/duel tournament [id] start <match> [force [reason]]`, `award <match> <a|b> [reason]`, `restart <match>`,
+  `dq <player>`
+- The id (`t3`) goes first. Without it, these work only when exactly one tournament is open; `dq` then uses the
+  player's own tournament.
 
 **Notable settings:**
 - `minPlayers`: a hand-run tournament can't be closed with fewer entrants.
+- `registrationMinutes` (0 = close by hand; max 10080): registration ends this many minutes after staff open it. Then
+  the start works like a scheduled one (see below). Changing it after registration opened has no effect.
 - `damageMultiplier`: all damage between the two fighters is multiplied by it (1 / 0.5 / 0.1). Eden's open-world PvP
   factor doesn't apply in duels, so the two don't stack.
 
@@ -148,7 +166,7 @@ refunds them. The stakes sit in a crash-safe duel bank, and every number is in
 - With too few online, the start is postponed once by 15 min. If there are still too few, the tournament is cancelled
   and the registered players are told (the offline ones at their next login).
 - `settings` holds only what differs from `config/duels_ld/tournament.json`. Any `/duel tournament set` key works.
-- An occurrence is made only once, and only when no other tournament is open.
+- An occurrence is made only once. Other open tournaments don't hold it back.
 
 ## Arena Commands *(op)*
 

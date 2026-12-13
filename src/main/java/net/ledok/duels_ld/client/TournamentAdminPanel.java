@@ -35,7 +35,6 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -44,6 +43,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiConsumer;
 
 /**
  * The tournament admin panel: lifecycle buttons, the settings form, the audit log and past tournaments, built as one
@@ -61,13 +61,13 @@ public final class TournamentAdminPanel {
 
     /** Settings sections, in order: section id, then its keys. Keys the server adds later go to "other". */
     private static final String[][] GROUPS = {
-        {"format", "maxParticipants", "minPlayers", "bestOf"},
+        {"format", "maxParticipants", "minPlayers", "registrationMinutes", "bestOf", "thirdPlace"},
         {"launch", "launchMode", "breakSeconds", "activeArenas", "arenas"},
         {"progression", "progression", "includeSkillTree", "keepBuffs", "ownGear", "level", "hpMode", "damageMultiplier"},
         {"bans", "bans", "bansPerPlayer", "banSeconds", "pickSeconds"},
         {"timers", "readySeconds", "countdownSeconds", "roundSeconds", "overtimeSeconds", "overtimeHealing", "maxReplays"},
         {"disconnects", "disconnect", "reconnectSeconds"},
-        {"rewards", "rewardCommand"},
+        {"rewards", "rewardCommand", "rewardCommand2", "rewardCommand3", "rewardCommand4"},
     };
 
     // Compact sizes, tuned for Eden's 424 × 288 content area.
@@ -78,7 +78,7 @@ public final class TournamentAdminPanel {
     private static final float BAR_W = 6;
     private static final float HINT_SCALE = 0.75f;
 
-    public enum Tab { SETTINGS, AUDIT, HISTORY }
+    public enum Tab { SETTINGS, AUDIT, HISTORY, SCHEDULE }
 
     private AdminView view = new AdminView();
     private boolean shown;
@@ -86,7 +86,10 @@ public final class TournamentAdminPanel {
     @Nullable private Theme hostTheme;
 
     private Tab tab = Tab.SETTINGS;
-    private final Map<Tab, Float> scrollByTab = new EnumMap<>(Tab.class);
+    /** Scroll position per page: the tab's name, or "SCHEDULE:<id>" for an entry's editor. */
+    private final Map<String, Float> scrollByPage = new HashMap<>();
+    /** The schedule entry open in the Schedule tab's editor; null = the list. */
+    @Nullable private String editing;
 
     // The last build, read by the next one (scroll, focused field).
     @Nullable private Flex root;
@@ -94,10 +97,14 @@ public final class TournamentAdminPanel {
     private float builtW, builtH;
     @Nullable private Theme builtTheme;
     private final Map<String, Widget> controls = new HashMap<>();
+    /** Text fields' send actions, by the same keys as {@link #controls} (run before their page goes away). */
+    private final Map<String, Runnable> textCommits = new HashMap<>();
     /** Bumped per build: commits from fields of an older build (their focus loss as they go away) are dropped. */
     private int gen;
     @Nullable private Widget pendingFocus;
     private float headerH;
+    /** The tournament the last build showed. */
+    @Nullable private String builtId;
 
     /** Values sent but not yet answered, by key (no double send from Enter + focus loss). */
     private final Map<String, String> sent = new HashMap<>();
@@ -203,6 +210,8 @@ public final class TournamentAdminPanel {
         INSTANCE.sent.clear();
         INSTANCE.committed.clear();
         INSTANCE.controls.clear();
+        INSTANCE.textCommits.clear();
+        INSTANCE.editing = null;
         INSTANCE.pendingFocus = null;
         INSTANCE.root = null;
         INSTANCE.scroll = null;
@@ -210,9 +219,11 @@ public final class TournamentAdminPanel {
 
     // ── Network ─────────────────────────────────────────────────────────────
 
+    /** Sends an action for the tournament the panel shows (the server checks it is still open). */
     private static void send(String action, String key, String value) {
         if (Minecraft.getInstance().getConnection() != null && ClientPlayNetworking.canSend(AdminActionPayload.TYPE)) {
-            ClientPlayNetworking.send(new AdminActionPayload(action, key, value));
+            String id = INSTANCE.view.id == null ? "" : INSTANCE.view.id;
+            ClientPlayNetworking.send(new AdminActionPayload(action, key, value, id));
         }
     }
 
@@ -225,7 +236,10 @@ public final class TournamentAdminPanel {
 
         // What the old build was showing.
         if (scroll != null) {
-            scrollByTab.put(tab, scroll.scrollY());
+            scrollByPage.put(pageKey(), scroll.scrollY());
+        }
+        if (editing != null && entry(editing) == null) {
+            editing = null; // deleted (here or by someone else): back to the list
         }
         String focusKey = null;
         String draft = null;
@@ -235,9 +249,15 @@ public final class TournamentAdminPanel {
                 draft = committed.contains(focusKey) ? null : field.text();
             }
         }
+        if (!Objects.equals(view.id, builtId)) {
+            focusKey = null; // another tournament: a half-typed value belongs to the old one
+            draft = null;
+            builtId = view.id;
+        }
         committed.clear();
         gen++;
         controls.clear();
+        textCommits.clear();
         pendingFocus = null;
         node.clear();
 
@@ -255,12 +275,14 @@ public final class TournamentAdminPanel {
             case SETTINGS -> settingsPage(t, innerW, focusKey, draft);
             case AUDIT -> auditPage(t, innerW);
             case HISTORY -> historyPage(t, innerW);
+            case SCHEDULE -> editing != null ? scheduleEditPage(t, innerW, entry(editing), focusKey, draft)
+                : scheduleListPage(t, innerW, focusKey, draft);
         };
         ScrollPanel panel = new ScrollPanel(w, scrollH, content);
         panel.barWidth(BAR_W);
         panel.wheelStep(18);
         panel.sizing(Sizing.fixed(w), Sizing.fixed(scrollH));
-        panel.scrollTo(scrollByTab.getOrDefault(tab, 0f));
+        panel.scrollTo(scrollByPage.getOrDefault(pageKey(), 0f));
         scroll = panel;
         node.item(panel);
         if (footer) {
@@ -273,21 +295,33 @@ public final class TournamentAdminPanel {
             case SETTINGS -> Component.translatable(L + "tab.settings");
             case AUDIT -> Component.translatable(L + "tab.audit", view.audit.size());
             case HISTORY -> Component.translatable(L + "tab.history", view.history.size());
+            case SCHEDULE -> Component.translatable(L + "schedule.tab", view.schedule.size());
         };
+    }
+
+    private String pageKey() {
+        return tab == Tab.SCHEDULE && editing != null ? "SCHEDULE:" + editing : tab.name();
+    }
+
+    /** Sends what is typed in a focused text field before its page goes away. */
+    private void commitFocusedText() {
+        for (Map.Entry<String, Widget> e : controls.entrySet()) {
+            if (e.getValue().isFocused() && e.getValue() instanceof TextField && !(e.getValue() instanceof NumberField)) {
+                Runnable commit = textCommits.get(e.getKey());
+                if (commit != null) {
+                    commit.run();
+                }
+            }
+        }
     }
 
     private void selectTab(Tab next) {
         if (next == tab) {
             return;
         }
-        // Send what is typed in a field before its page goes away.
-        for (Map.Entry<String, Widget> e : controls.entrySet()) {
-            if (e.getValue().isFocused() && e.getValue() instanceof TextField field && !(field instanceof NumberField)) {
-                commitText(gen, e.getKey(), field);
-            }
-        }
+        commitFocusedText();
         if (scroll != null) {
-            scrollByTab.put(tab, scroll.scrollY());
+            scrollByPage.put(pageKey(), scroll.scrollY());
         }
         scroll = null;
         tab = next;
@@ -314,7 +348,9 @@ public final class TournamentAdminPanel {
         float innerW = w - 12;
         List<Button> buttons = lifecycleButtons(t);
         List<List<Button>> rows = wrap(buttons, innerW);
-        float height = 8 + 11 + rows.size() * (GAP + CTRL_H);
+        // With a tournament selected, the first line is the picker (a control): taller than plain text.
+        float lineH = view.active ? CTRL_H : 11;
+        float height = 8 + lineH + rows.size() * (GAP + CTRL_H);
         headerH = height;
 
         Flex header = Flex.column().gap(GAP).padding(Insets.of(4, 6, 4, 6));
@@ -322,20 +358,22 @@ public final class TournamentAdminPanel {
         header.backgroundFill(t.surfaceAlt(), t.hairline(), 1);
 
         Flex line = Flex.row().gap(6).alignItems(Align.CENTER);
-        line.sizing(Sizing.fixed(innerW), Sizing.fixed(11));
+        line.sizing(Sizing.fixed(innerW), Sizing.fixed(lineH));
         Component players = view.active ? Component.translatable(L + "entrants", view.entrants.size()) : Component.empty();
         float playersW = font.width(players);
         if (view.active) {
             Component state = stateName(view.state);
             float badgeW = font.width(state) + 8;
-            float nameW = Math.max(30, innerW - badgeW - playersW - 18);
-            line.item(TextNode.of(Component.literal(view.name.isEmpty() ? view.id : view.name)).color(t.ink()).shadow(false)
-                .maxWidth((int) nameW).ellipsis(true));
+            Button add = button(t, Component.translatable(L + "new"), Kind.NORMAL, this::askName);
+            add.tooltip(Component.translatable(L + "new.hint"));
+            float nameW = Math.max(40, innerW - badgeW - playersW - add.width() - 24);
+            line.item(picker(t, nameW));
             line.item(badge(state, stateColor(t, view.state)));
             line.spacer();
             TextNode count = TextNode.of(players).color(t.inkMid()).shadow(false);
             count.tooltip(this::entrantLines);
             line.item(count);
+            line.item(add);
         } else {
             line.item(TextNode.of(Component.translatable(L + "none")).color(t.inkMid()).shadow(false)
                 .maxWidth((int) innerW).ellipsis(true));
@@ -351,6 +389,44 @@ public final class TournamentAdminPanel {
             header.item(r);
         }
         return header;
+    }
+
+    /**
+     * The tournament picker: every open tournament; choosing one asks the server to show it (the choice is kept per
+     * staff member on the server). With only one, it is shown the same way so the panel always names its tournament.
+     */
+    private Widget picker(Theme t, float w) {
+        Map<String, AdminView.Choice> byId = new LinkedHashMap<>();
+        for (AdminView.Choice c : view.tournaments) {
+            byId.put(c.id, c);
+        }
+        if (!byId.containsKey(view.id)) {
+            AdminView.Choice self = new AdminView.Choice();
+            self.id = view.id;
+            self.name = view.name;
+            self.state = view.state;
+            self.entrants = view.entrants.size();
+            byId.put(self.id, self);
+        }
+        Dropdown<String> d = new Dropdown<>(w, new ArrayList<>(byId.keySet()), view.id, id -> pickerLabel(byId.get(id)), id -> {
+            if (!id.equals(view.id)) {
+                commitFocusedText();
+                send("select", "", id);
+            }
+        });
+        d.size(w, CTRL_H);
+        d.sizing(Sizing.fixed(w), Sizing.fixed(CTRL_H));
+        d.tooltip(Component.translatable(L + "picker.hint", byId.size()));
+        return d;
+    }
+
+    private static Component pickerLabel(@Nullable AdminView.Choice c) {
+        if (c == null) {
+            return Component.empty();
+        }
+        return Component.literal(c.name.isEmpty() ? c.id : c.name)
+            .append(Component.literal("  " + c.id + " · ").withStyle(net.minecraft.ChatFormatting.DARK_GRAY))
+            .append(stateName(c.state).copy().withStyle(net.minecraft.ChatFormatting.GRAY));
     }
 
     private List<Component> entrantLines() {
@@ -413,6 +489,71 @@ public final class TournamentAdminPanel {
         return rows;
     }
 
+    // ── Forms ───────────────────────────────────────────────────────────────
+
+    /**
+     * Where a settings form reads its fields and sends edits: the open tournament ({@code set}) or a schedule entry
+     * ({@code schedule_set <id>:<key>}). {@code scope} prefixes the keys kept in {@link #sent}, {@link #committed} and
+     * {@link #controls}, so two forms never mix. Labels come from {@code labelPrefix + key}, enum choices from
+     * {@code choicePrefix + key + "." + choice}.
+     */
+    private record Form(String scope, List<AdminView.Field> fields, boolean active, String labelPrefix, String choicePrefix,
+                        BiConsumer<String, String> sender) {
+        @Nullable
+        AdminView.Field field(String key) {
+            for (AdminView.Field f : fields) {
+                if (f.key.equals(key)) {
+                    return f;
+                }
+            }
+            return null;
+        }
+
+        String value(String key) {
+            AdminView.Field f = field(key);
+            return f == null || f.value == null ? "" : f.value;
+        }
+
+        String id(String key) {
+            return scope + key;
+        }
+    }
+
+    /** The open tournament's settings (or, with none open, the defaults, read-only). */
+    private Form mainForm() {
+        return new Form("", view.fields, view.active, L + "field.", L + "choice.", (k, v) -> send("set", k, v));
+    }
+
+    /** A schedule entry's tournament settings. */
+    private static Form entryForm(AdminView.ScheduleEntry e) {
+        return new Form(e.id + ":", e.fields, true, L + "field.", L + "choice.",
+            (k, v) -> send("schedule_set", e.id + ":" + k, v));
+    }
+
+    private static final List<String> DAYS = List.of("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday");
+
+    /** A schedule entry's own fields (name, enabled, day, time, registration hours), as form fields. */
+    private static Form metaForm(AdminView.ScheduleEntry e) {
+        List<AdminView.Field> meta = new ArrayList<>();
+        meta.add(metaField("name", "string", e.name, List.of()));
+        meta.add(metaField("enabled", "bool", String.valueOf(e.enabled), List.of()));
+        meta.add(metaField("day", "enum", e.day.toLowerCase(Locale.ROOT), DAYS));
+        meta.add(metaField("time", "time", e.time, List.of()));
+        meta.add(metaField("registrationHours", "int", String.valueOf(e.registrationHours), List.of()));
+        return new Form(e.id + ":", meta, true, L + "schedule.field.", L + "schedule.",
+            (k, v) -> send("schedule_set", e.id + ":" + k, v));
+    }
+
+    private static AdminView.Field metaField(String key, String type, String value, List<String> choices) {
+        AdminView.Field f = new AdminView.Field();
+        f.key = key;
+        f.type = type;
+        f.value = value == null ? "" : value;
+        f.choices = choices;
+        f.editable = true;
+        return f;
+    }
+
     // ── Settings page ───────────────────────────────────────────────────────
 
     private Flex settingsPage(Theme t, float innerW, @Nullable String focusKey, @Nullable String draft) {
@@ -423,20 +564,34 @@ public final class TournamentAdminPanel {
         if (!view.active) {
             page.item(wrapped(Component.translatable(L + "defaults_preview"), t.inkMid(), rowW, 1f));
         }
-        if (!view.problems.isEmpty()) {
-            Flex box = Flex.column().gap(1).padding(Insets.of(4, 5, 4, 5));
-            box.sizing(Sizing.fixed(rowW), Sizing.content());
-            box.backgroundFill(Colors.withAlpha(t.danger(), 0x38), t.danger(), 1);
-            box.item(TextNode.of(Component.translatable(L + "problems")).color(t.danger()).shadow(false));
-            for (String code : view.problems) {
-                box.item(wrapped(Component.literal("• ").append(Component.translatable("duels_ld.tournament.invalid." + code)),
-                    t.ink(), rowW - 10, 1f));
-            }
-            page.item(box);
+        List<Component> problems = new ArrayList<>();
+        for (String code : view.problems) {
+            problems.add(Component.translatable("duels_ld.tournament.invalid." + code));
         }
+        problemsBox(page, t, rowW, problems);
+        settingsSections(page, t, rowW, mainForm(), focusKey, draft);
+        return page;
+    }
 
+    /** The red "Fix these first" box; nothing when the list is empty. */
+    private void problemsBox(Flex page, Theme t, float rowW, List<Component> problems) {
+        if (problems.isEmpty()) {
+            return;
+        }
+        Flex box = Flex.column().gap(1).padding(Insets.of(4, 5, 4, 5));
+        box.sizing(Sizing.fixed(rowW), Sizing.content());
+        box.backgroundFill(Colors.withAlpha(t.danger(), 0x38), t.danger(), 1);
+        box.item(TextNode.of(Component.translatable(L + "problems")).color(t.danger()).shadow(false));
+        for (Component problem : problems) {
+            box.item(wrapped(Component.literal("• ").append(problem), t.ink(), rowW - 10, 1f));
+        }
+        page.item(box);
+    }
+
+    /** A form's fields in the {@link #GROUPS} sections; keys the groups don't name go to "other". */
+    private void settingsSections(Flex page, Theme t, float rowW, Form form, @Nullable String focusKey, @Nullable String draft) {
         Map<String, AdminView.Field> byKey = new LinkedHashMap<>();
-        for (AdminView.Field f : view.fields) {
+        for (AdminView.Field f : form.fields()) {
             byKey.put(f.key, f);
         }
         Set<String> placed = new LinkedHashSet<>();
@@ -449,50 +604,68 @@ public final class TournamentAdminPanel {
                     placed.add(f.key);
                 }
             }
-            section(page, t, rowW, group[0], fields, focusKey, draft);
+            section(page, t, rowW, Component.translatable(L + "section." + group[0]), form, fields, focusKey, draft);
         }
         List<AdminView.Field> other = new ArrayList<>();
-        for (AdminView.Field f : view.fields) {
+        for (AdminView.Field f : form.fields()) {
             if (!placed.contains(f.key)) {
                 other.add(f);
             }
         }
-        section(page, t, rowW, "other", other, focusKey, draft);
-        return page;
+        section(page, t, rowW, Component.translatable(L + "section.other"), form, other, focusKey, draft);
     }
 
-    private void section(Flex page, Theme t, float rowW, String id, List<AdminView.Field> fields,
+    private void section(Flex page, Theme t, float rowW, Component title, Form form, List<AdminView.Field> fields,
                          @Nullable String focusKey, @Nullable String draft) {
         if (fields.isEmpty()) {
             return;
         }
         Flex head = Flex.column().padding(Insets.of(5, 0, 1, 2));
         head.sizing(Sizing.fixed(rowW), Sizing.content());
-        head.item(TextNode.of(Component.translatable(L + "section." + id)).color(t.accent()).shadow(false));
+        head.item(TextNode.of(title).color(t.accent()).shadow(false));
         page.item(head);
         for (AdminView.Field f : fields) {
-            page.item(fieldRow(t, rowW, f, f.key.equals(focusKey) ? draft : null, f.key.equals(focusKey)));
+            boolean focused = form.id(f.key).equals(focusKey);
+            page.item(fieldRow(t, rowW, form, f, focused ? draft : null, focused));
         }
     }
 
-    private Flex fieldRow(Theme t, float rowW, AdminView.Field f, @Nullable String draft, boolean refocus) {
+    @Nullable
+    private Component lockReason(Form form, AdminView.Field f) {
+        if (f.editable && form.active()) {
+            return null;
+        }
+        return !form.active() ? Component.translatable(L + "defaults_preview.short")
+            : f.lockedReason.isEmpty() ? Component.translatable(L + "locked") : Component.translatable(f.lockedReason);
+    }
+
+    /** The label and hint column of a row. */
+    private Flex labelColumn(Theme t, Form form, AdminView.Field f, float textW, boolean editable) {
+        Flex text = Flex.column().gap(1);
+        text.sizing(Sizing.fixed(textW), Sizing.content());
+        text.item(TextNode.of(Component.translatableWithFallback(form.labelPrefix() + f.key, f.key))
+            .color(editable ? t.ink() : t.inkDim()).shadow(false).maxWidth((int) textW).ellipsis(true));
+        Component hint = Component.translatableWithFallback(form.labelPrefix() + f.key + ".hint", "");
+        if (!hint.getString().isEmpty()) {
+            text.item(wrapped(hint, t.inkDim(), textW, HINT_SCALE));
+        }
+        return text;
+    }
+
+    private Flex fieldRow(Theme t, float rowW, Form form, AdminView.Field f, @Nullable String draft, boolean refocus) {
+        if (f.key.equals("arenas") && f.type.equals("list")) {
+            return arenaRow(t, rowW, form, f);
+        }
         boolean wide = rowW >= 330;
         float padL = 6, padR = 4;
         float controlW = wide ? Math.max(110, Math.min(180, Math.round(rowW * 0.36f))) : rowW - padL - padR;
         float textW = wide ? rowW - controlW - padL - padR - 6 : rowW - padL - padR;
-        boolean editable = f.editable && view.active;
+        Component reason = lockReason(form, f);
+        boolean editable = reason == null;
 
-        Flex text = Flex.column().gap(1);
-        text.sizing(Sizing.fixed(textW), Sizing.content());
-        text.item(TextNode.of(Component.translatableWithFallback(L + "field." + f.key, f.key))
-            .color(editable ? t.ink() : t.inkDim()).shadow(false).maxWidth((int) textW).ellipsis(true));
-        Component hint = Component.translatableWithFallback(L + "field." + f.key + ".hint", "");
-        if (!hint.getString().isEmpty()) {
-            text.item(wrapped(hint, t.inkDim(), textW, HINT_SCALE));
-        }
-
-        Widget control = control(f, controlW, editable, draft);
-        controls.put(f.key, control);
+        Flex text = labelColumn(t, form, f, textW, editable);
+        Widget control = control(form, f, controlW, editable, draft);
+        controls.put(form.id(f.key), control);
         if (refocus && editable && control instanceof TextField) {
             pendingFocus = control;
         }
@@ -503,17 +676,187 @@ public final class TournamentAdminPanel {
         row.backgroundFill(t.surfaceAlt());
         row.item(text);
         row.item(control);
-        if (!editable) {
-            Component reason = !view.active ? Component.translatable(L + "defaults_preview.short")
-                : f.lockedReason.isEmpty() ? Component.translatable(L + "locked") : Component.translatable(f.lockedReason);
+        if (reason != null) {
             row.tooltip(reason);
             control.tooltip(reason);
         }
         return row;
     }
 
+    // ── Arena picker ────────────────────────────────────────────────────────
+
+    /** "Add arena…": the picker dropdown's resting label (never an option). */
+    private static final String ADD = "";
+    private static final float CHIP_H = 12;
+
+    /**
+     * The "arenas" row: a searchable dropdown of the 1v1-ready arenas not picked yet, and the picked ones as chips
+     * under it (click to remove). No chips = every ready arena. Picks that are gone or not ready show red.
+     */
+    private Flex arenaRow(Theme t, float rowW, Form form, AdminView.Field f) {
+        boolean wide = rowW >= 330;
+        float padL = 6, padR = 4;
+        float innerW = rowW - padL - padR;
+        float controlW = wide ? Math.max(110, Math.min(180, Math.round(rowW * 0.36f))) : innerW;
+        float textW = wide ? innerW - controlW - 6 : innerW;
+        Component lockReason = lockReason(form, f);
+        boolean editable = lockReason == null;
+        Flex text = labelColumn(t, form, f, textW, editable);
+
+        List<String> picked = currentArenas(form, f.key);
+        Map<String, AdminView.ArenaOption> known = new HashMap<>();
+        for (AdminView.ArenaOption o : view.arenaOptions) {
+            known.put(o.id.toLowerCase(Locale.ROOT), o);
+        }
+        Set<String> pickedLower = new java.util.HashSet<>();
+        for (String id : picked) {
+            pickedLower.add(id.toLowerCase(Locale.ROOT));
+        }
+        List<String> addable = new ArrayList<>();
+        for (AdminView.ArenaOption o : view.arenaOptions) {
+            if (o.ready && !pickedLower.contains(o.id.toLowerCase(Locale.ROOT))) {
+                addable.add(o.id);
+            }
+        }
+        addable.sort(String.CASE_INSENSITIVE_ORDER);
+
+        List<Dropdown<String>> self = new ArrayList<>(1);
+        Dropdown<String> dropdown = new Dropdown<>(controlW, addable, ADD,
+            id -> id.isEmpty() ? Component.translatable(L + "arenas.add") : Component.literal(id),
+            id -> {
+                if (!self.isEmpty()) {
+                    self.get(0).select(ADD); // back to "Add arena…": the pick shows as a chip
+                }
+                if (!id.isEmpty()) {
+                    List<String> next = currentArenas(form, f.key);
+                    if (next.stream().noneMatch(id::equalsIgnoreCase)) {
+                        next.add(id);
+                        commitArenas(form, f.key, next);
+                    }
+                }
+            }) {
+            @Override
+            public boolean onKeyPressed(int key, int scanCode, int modifiers) {
+                // Up/Down would pick (and add) an arena straight away: only Enter/Space open the list.
+                return key != 264 && key != 265 && super.onKeyPressed(key, scanCode, modifiers);
+            }
+        };
+        self.add(dropdown);
+        dropdown.searchable(true);
+        dropdown.size(controlW, CTRL_H);
+        dropdown.sizing(Sizing.fixed(controlW), Sizing.fixed(CTRL_H));
+        dropdown.enabled(editable && !addable.isEmpty());
+        if (lockReason != null) {
+            dropdown.tooltip(lockReason);
+        } else if (addable.isEmpty()) {
+            dropdown.tooltip(Component.translatable(L + "arenas.none_left"));
+        }
+        controls.put(form.id(f.key), dropdown);
+
+        Flex top = wide ? Flex.row().gap(6).alignItems(Align.CENTER) : Flex.column().gap(2);
+        top.sizing(Sizing.fixed(innerW), Sizing.content());
+        top.item(text);
+        top.item(dropdown);
+
+        Flex row = Flex.column().gap(3);
+        row.padding(Insets.of(3, padR, 3, padL));
+        row.sizing(Sizing.fixed(rowW), Sizing.content());
+        row.backgroundFill(t.surfaceAlt());
+        row.item(top);
+
+        if (picked.isEmpty()) {
+            row.item(TextNode.of(Component.translatable(L + "arenas.all")).color(t.inkDim()).shadow(false)
+                .maxWidth((int) innerW).ellipsis(true));
+        } else {
+            List<Button> chips = new ArrayList<>();
+            for (String id : picked) {
+                AdminView.ArenaOption o = known.get(id.toLowerCase(Locale.ROOT));
+                String problem = o == null ? "arenas.missing" : !o.ready ? "arenas.not_ready" : null;
+                chips.add(arenaChip(t, id, problem, editable, lockReason, innerW, () -> {
+                    List<String> next = currentArenas(form, f.key);
+                    if (next.removeIf(id::equalsIgnoreCase)) {
+                        commitArenas(form, f.key, next);
+                    }
+                }));
+            }
+            for (List<Button> line : wrap(chips, innerW)) {
+                Flex r = Flex.row().gap(4).alignItems(Align.CENTER);
+                r.sizing(Sizing.fixed(innerW), Sizing.fixed(CHIP_H));
+                for (Button chip : line) {
+                    r.item(chip);
+                }
+                row.item(r);
+            }
+        }
+        if (lockReason != null) {
+            row.tooltip(lockReason);
+        }
+        return row;
+    }
+
+    /** One picked arena: its id and ✕; red with the reason on hover when it is gone or not ready. */
+    private Button arenaChip(Theme t, String id, @Nullable String problem, boolean editable, @Nullable Component lockReason,
+                             float maxW, Runnable remove) {
+        Font font = Minecraft.getInstance().font;
+        boolean bad = problem != null;
+        int fill = bad ? Colors.withAlpha(t.danger(), 0x40) : t.surface();
+        int border = bad ? t.danger() : t.hairline();
+        int ink = bad ? t.danger() : t.ink();
+        Button chip = new Button(Math.min(maxW, font.width(id) + font.width("✕") + 14), CHIP_H, Component.literal(id), remove);
+        chip.style(chipStyle(t, fill, border, editable ? t.danger() : border, ink));
+        chip.secondary(Component.literal("✕")).secondaryColor(bad ? t.danger() : t.inkMid()).cutSecondaryFirst(false);
+        chip.enabled(editable);
+        List<Component> tip = new ArrayList<>();
+        if (bad) {
+            tip.add(Component.translatable(L + problem).withColor(t.danger() & 0xFFFFFF));
+        }
+        if (editable) {
+            tip.add(Component.translatable(L + "arenas.remove"));
+        } else if (lockReason != null) {
+            tip.add(lockReason);
+        }
+        if (!tip.isEmpty()) {
+            chip.tooltip(tip.toArray(Component[]::new));
+        }
+        return chip;
+    }
+
+    private static WidgetStyle chipStyle(Theme t, int fill, int border, int hoverBorder, int ink) {
+        WidgetStyle w = t.widgets();
+        WidgetStyle.Skin normal = new WidgetStyle.Skin.Flat(fill, border, 1, 3);
+        WidgetStyle.Skin hover = new WidgetStyle.Skin.Flat(fill, hoverBorder, 1, 3);
+        return new WidgetStyle(normal, hover, hover, normal, w.field(), w.fieldFocused(), w.popup(),
+            ink, ink, ink, w.hint(), w.accent(), w.selection(), CHIP_H, w.fieldHeight(), 4, false);
+    }
+
+    /** The picks now: the list being sent if any (quick clicks build on it), else the server's. */
+    private List<String> currentArenas(Form form, String key) {
+        String id = form.id(key);
+        return splitList(sent.containsKey(id) ? sent.get(id) : form.value(key));
+    }
+
+    /** Sends the new pick list ("-" = none, which means every ready arena). */
+    private void commitArenas(Form form, String key, List<String> ids) {
+        AdminView.Field f = form.field(key);
+        if (f == null || !f.editable || !form.active()) {
+            return;
+        }
+        String value = ids.isEmpty() ? "-" : String.join(",", ids);
+        if (normalizeList(value).equals(normalizeList(String.join(",", currentArenas(form, key))))) {
+            return;
+        }
+        sent.put(form.id(key), value);
+        committed.add(form.id(key));
+        form.sender().accept(key, value);
+    }
+
+    private static List<String> splitList(@Nullable String text) {
+        String norm = normalizeList(text);
+        return norm.isEmpty() ? new ArrayList<>() : new ArrayList<>(List.of(norm.split(",")));
+    }
+
     /** The editor for one field, by type. */
-    private Widget control(AdminView.Field f, float w, boolean editable, @Nullable String draft) {
+    private Widget control(Form form, AdminView.Field f, float w, boolean editable, @Nullable String draft) {
         String key = f.key;
         String value = f.value == null ? "" : f.value;
         int myGen = gen;
@@ -522,7 +865,7 @@ public final class TournamentAdminPanel {
             case "bool" -> {
                 boolean on = Boolean.parseBoolean(value);
                 Toggle toggle = new Toggle(w, Component.translatable(L + (on ? "on" : "off")), on,
-                    v -> commit(key, String.valueOf(v)));
+                    v -> commit(form, key, String.valueOf(v)));
                 toggle.sizing(Sizing.fixed(w), Sizing.fixed(12));
                 widget = toggle;
             }
@@ -533,8 +876,8 @@ public final class TournamentAdminPanel {
                     choices = new ArrayList<>(choices);
                     choices.add(0, selected);
                 }
-                Dropdown<String> dropdown = new Dropdown<>(w, choices, selected, c -> choiceLabel(key, c),
-                    c -> commit(key, c));
+                Dropdown<String> dropdown = new Dropdown<>(w, choices, selected, c -> choiceLabel(form, key, c),
+                    c -> commit(form, key, c));
                 dropdown.size(w, CTRL_H);
                 dropdown.sizing(Sizing.fixed(w), Sizing.fixed(CTRL_H));
                 widget = dropdown;
@@ -543,15 +886,21 @@ public final class TournamentAdminPanel {
                 long current = parseLong(value);
                 if (key.equals("bestOf") && (current == 1 || current == 3 || current == 5)) {
                     TabBar<Integer> seg = new TabBar<>(List.of(1, 3, 5), n -> Component.translatable(L + "best_of", n),
-                        (int) current, n -> commit(key, String.valueOf(n))).height(CTRL_H).stretch(true);
+                        (int) current, n -> commit(form, key, String.valueOf(n))).height(CTRL_H).stretch(true);
                     seg.sizing(Sizing.fixed(w), Sizing.fixed(CTRL_H));
                     widget = seg;
                 } else {
                     NumberField number = new NumberField(w, current, null);
-                    number.range(Math.min(0, current), 1_000_000).step(1).wheelNeedsFocus(true);
+                    if (key.equals("registrationHours")) {
+                        number.range(1, 144).step(1).wheelNeedsFocus(true);
+                    } else if (key.equals("registrationMinutes")) {
+                        number.range(0, 10080).step(5).wheelNeedsFocus(true);
+                    } else {
+                        number.range(Math.min(0, current), 1_000_000).step(1).wheelNeedsFocus(true);
+                    }
                     number.onCommit(v -> {
                         if (myGen == gen) {
-                            commit(key, String.valueOf(v));
+                            commit(form, key, String.valueOf(v));
                         }
                     });
                     if (draft != null) {
@@ -563,7 +912,7 @@ public final class TournamentAdminPanel {
                 }
             }
             default -> {
-                // double, list, string: plain text, sent on Enter or leaving the field.
+                // double, list, string, time: plain text, sent on Enter or leaving the field.
                 TextField field = new TextField(w, draft != null ? draft : value, s -> {
                 });
                 field.maxLength(1000);
@@ -571,10 +920,17 @@ public final class TournamentAdminPanel {
                     field.filter(s -> s.matches("-?[0-9]*\\.?[0-9]*"));
                 } else if (f.type.equals("list")) {
                     field.hint(Component.translatable(L + "list_hint").getString());
+                } else if (f.type.equals("time")) {
+                    field.maxLength(5);
+                    field.filter(s -> s.matches("[0-9:]*"));
+                    field.hint("HH:mm");
+                } else if (key.equals("name") && f.type.equals("string")) {
+                    field.maxLength(48);
                 }
-                Runnable send = () -> commitText(myGen, key, field);
+                Runnable send = () -> commitText(myGen, form, key, field);
                 field.onSubmit(send);
                 field.onFocusLost(send);
+                textCommits.put(form.id(key), send);
                 field.size(w, CTRL_H);
                 field.sizing(Sizing.fixed(w), Sizing.fixed(CTRL_H));
                 widget = field;
@@ -584,11 +940,11 @@ public final class TournamentAdminPanel {
         return widget;
     }
 
-    private void commitText(int fromGen, String key, TextField field) {
+    private void commitText(int fromGen, Form form, String key, TextField field) {
         if (fromGen != gen) {
             return; // a field of an older build, going away
         }
-        AdminView.Field f = field(key);
+        AdminView.Field f = form.field(key);
         if (f == null) {
             return;
         }
@@ -602,14 +958,20 @@ public final class TournamentAdminPanel {
             }
         } else if (f.type.equals("list")) {
             text = normalizeList(text);
+        } else if (f.type.equals("time") && !text.matches("\\d{1,2}:\\d{2}")) {
+            field.text(f.value); // not HH:mm: back to the real value
+            return;
+        } else if (f.type.equals("string") && key.equals("name") && text.isEmpty()) {
+            field.text(f.value);
+            return;
         }
-        commit(key, text);
+        commit(form, key, text);
     }
 
     /** Sends one setting unless it is what the server already has (or what was just sent). */
-    private void commit(String key, String value) {
-        AdminView.Field f = field(key);
-        if (f == null || !f.editable) {
+    private void commit(Form form, String key, String value) {
+        AdminView.Field f = form.field(key);
+        if (f == null || !f.editable || !form.active()) {
             return;
         }
         String current = f.type.equals("list") ? normalizeList(f.value) : f.value;
@@ -621,12 +983,13 @@ public final class TournamentAdminPanel {
             } catch (NumberFormatException ignored) {
             }
         }
-        if (value.equalsIgnoreCase(current) || value.equals(sent.get(key))) {
+        String id = form.id(key);
+        if (value.equalsIgnoreCase(current) || value.equals(sent.get(id))) {
             return;
         }
-        sent.put(key, value);
-        committed.add(key);
-        send("set", key, value);
+        sent.put(id, value);
+        committed.add(id);
+        form.sender().accept(key, value);
     }
 
     private static String normalizeList(String text) {
@@ -639,8 +1002,8 @@ public final class TournamentAdminPanel {
         return String.join(",", parts);
     }
 
-    private static Component choiceLabel(String key, String choice) {
-        return Component.translatableWithFallback(L + "choice." + key + "." + choice, choice);
+    private static Component choiceLabel(Form form, String key, String choice) {
+        return Component.translatableWithFallback(form.choicePrefix() + key + "." + choice, choice);
     }
 
     @Nullable
@@ -664,6 +1027,217 @@ public final class TournamentAdminPanel {
         } catch (NumberFormatException e) {
             return 0;
         }
+    }
+
+    // ── Schedule tab ────────────────────────────────────────────────────────
+
+    /** The time zone field's key in {@link #controls} and {@link #sent}. */
+    private static final String ZONE = "#zone";
+
+    @Nullable
+    private AdminView.ScheduleEntry entry(@Nullable String id) {
+        for (AdminView.ScheduleEntry e : view.schedule) {
+            if (e.id.equals(id)) {
+                return e;
+            }
+        }
+        return null;
+    }
+
+    /** Opens an entry's editor, or the list (null), keeping each page's scroll. */
+    private void openEntry(@Nullable String id) {
+        commitFocusedText();
+        if (scroll != null) {
+            scrollByPage.put(pageKey(), scroll.scrollY());
+        }
+        scroll = null;
+        editing = id;
+        if (root != null) {
+            fill(root);
+        }
+    }
+
+    private Flex schedulePage(float innerW) {
+        Flex page = Flex.column().gap(2).padding(Insets.of(2, 2, 4, 2));
+        page.sizing(Sizing.fixed(innerW), Sizing.content());
+        return page;
+    }
+
+    /** The time zone, an Add button and one row per entry. */
+    private Flex scheduleListPage(Theme t, float innerW, @Nullable String focusKey, @Nullable String draft) {
+        Flex page = schedulePage(innerW);
+        float rowW = innerW - 4;
+        int myGen = gen;
+
+        Flex top = Flex.row().gap(6).alignItems(Align.CENTER).padding(Insets.of(3, 4, 3, 6));
+        top.sizing(Sizing.fixed(rowW), Sizing.content());
+        top.backgroundFill(t.surfaceAlt());
+        TextNode zoneLabel = TextNode.of(Component.translatable(L + "schedule.zone")).color(t.ink()).shadow(false);
+        top.item(zoneLabel);
+        TextField zone = new TextField(140, ZONE.equals(focusKey) && draft != null ? draft : view.scheduleZone, s -> {
+        });
+        zone.hint("Europe/Kyiv");
+        zone.maxLength(64);
+        zone.size(140, CTRL_H);
+        zone.sizing(Sizing.fixed(140), Sizing.fixed(CTRL_H));
+        zone.tooltip(Component.translatable(L + "schedule.zone.hint"));
+        Runnable sendZone = () -> {
+            if (myGen != gen) {
+                return;
+            }
+            String v = zone.text().trim();
+            if (v.isEmpty()) {
+                zone.text(view.scheduleZone);
+                return;
+            }
+            if (v.equals(view.scheduleZone) || v.equals(sent.get(ZONE))) {
+                return;
+            }
+            sent.put(ZONE, v);
+            committed.add(ZONE);
+            send("schedule_zone", "", v);
+        };
+        zone.onSubmit(sendZone);
+        zone.onFocusLost(sendZone);
+        controls.put(ZONE, zone);
+        textCommits.put(ZONE, sendZone);
+        if (ZONE.equals(focusKey)) {
+            pendingFocus = zone;
+        }
+        top.item(zone);
+        top.spacer();
+        Button add = button(t, Component.translatable(L + "schedule.add"), Kind.PRIMARY, () -> send("schedule_add", "", ""));
+        add.tooltip(Component.translatable(L + "schedule.add.hint"));
+        top.item(add);
+        page.item(top);
+
+        if (view.schedule.isEmpty()) {
+            page.item(wrapped(Component.translatable(L + "schedule.empty"), t.inkDim(), rowW, 1f));
+        }
+        for (AdminView.ScheduleEntry e : view.schedule) {
+            page.item(scheduleRow(t, rowW, e));
+        }
+        return page;
+    }
+
+    /** [on] Name ⚠ / "Sat 18:00 · registration 6 h before · in 2 d 4 h" … [Edit] [Delete]. */
+    private Flex scheduleRow(Theme t, float rowW, AdminView.ScheduleEntry e) {
+        Font font = Minecraft.getInstance().font;
+        Form meta = metaForm(e);
+        Flex row = Flex.row().gap(6).alignItems(Align.CENTER).padding(Insets.of(3, 4, 3, 4));
+        row.sizing(Sizing.fixed(rowW), Sizing.content());
+        row.backgroundFill(t.surfaceAlt());
+
+        Toggle on = new Toggle(12, Component.empty(), e.enabled, v -> commit(meta, "enabled", String.valueOf(v)));
+        on.sizing(Sizing.fixed(12), Sizing.fixed(12));
+        on.tooltip(Component.translatable(L + "schedule.field.enabled.hint"));
+        Button edit = button(t, Component.translatable(L + "schedule.edit"), Kind.NORMAL, () -> openEntry(e.id));
+        Button delete = button(t, Component.translatable(L + "schedule.delete"), Kind.DANGER, () -> confirmDelete(e));
+        float textW = Math.max(60, rowW - 8 - 12 - edit.width() - delete.width() - 3 * 6);
+
+        Flex text = Flex.column().gap(1);
+        text.sizing(Sizing.fixed(textW), Sizing.content());
+        Flex first = Flex.row().gap(4).alignItems(Align.CENTER);
+        first.sizing(Sizing.fixed(textW), Sizing.fixed(9));
+        float warnW = e.problems.isEmpty() ? 0 : font.width("⚠") + 4;
+        first.item(TextNode.of(Component.literal(e.name.isEmpty() ? e.id : e.name)).color(e.enabled ? t.ink() : t.inkMid())
+            .shadow(false).maxWidth((int) Math.max(20, textW - warnW)).ellipsis(true));
+        if (!e.problems.isEmpty()) {
+            TextNode warn = TextNode.of("⚠").color(t.danger()).shadow(false);
+            List<Component> tip = new ArrayList<>();
+            tip.add(Component.translatable(L + "schedule.problems").withColor(t.danger() & 0xFFFFFF));
+            for (String code : e.problems) {
+                tip.add(Component.literal("• ").append(Component.translatable("duels_ld.tournament." + code)));
+            }
+            warn.tooltip(tip.toArray(Component[]::new));
+            first.item(warn);
+        }
+        text.item(first);
+        MutableComponent when = Component.empty()
+            .append(Component.translatableWithFallback(L + "schedule.day_short." + e.day.toLowerCase(Locale.ROOT), e.day))
+            .append(" " + e.time)
+            .append("  ·  ").append(Component.translatable(L + "schedule.registration", e.registrationHours))
+            .append("  ·  ").append(startsIn(e.nextStart));
+        text.item(wrapped(when, t.inkDim(), textW, HINT_SCALE));
+
+        row.item(on);
+        row.item(text);
+        row.item(edit);
+        row.item(delete);
+        return row;
+    }
+
+    /** "in 2 d 4 h" until {@code at} (epoch ms); "—" when unknown. */
+    private static Component startsIn(long at) {
+        if (at <= 0) {
+            return Component.literal("—");
+        }
+        long left = at - System.currentTimeMillis();
+        if (left <= 0) {
+            return Component.translatable(L + "schedule.now");
+        }
+        long minutes = Math.max(1, left / 60_000);
+        long days = minutes / 1440, hours = (minutes % 1440) / 60, mins = minutes % 60;
+        if (days > 0) {
+            return Component.translatable(L + "schedule.in_days", days, hours);
+        }
+        if (hours > 0) {
+            return Component.translatable(L + "schedule.in_hours", hours, mins);
+        }
+        return Component.translatable(L + "schedule.in_minutes", mins);
+    }
+
+    /** One entry: [Back], its problems, its own fields, then the same settings form as the Settings tab. */
+    private Flex scheduleEditPage(Theme t, float innerW, AdminView.ScheduleEntry e, @Nullable String focusKey,
+                                  @Nullable String draft) {
+        Flex page = schedulePage(innerW);
+        float rowW = innerW - 4;
+
+        Flex top = Flex.row().gap(6).alignItems(Align.CENTER);
+        top.sizing(Sizing.fixed(rowW), Sizing.fixed(CTRL_H));
+        Button back = button(t, Component.translatable(L + "schedule.back"), Kind.NORMAL, () -> openEntry(null));
+        Button delete = button(t, Component.translatable(L + "schedule.delete"), Kind.DANGER, () -> confirmDelete(e));
+        top.item(back);
+        top.item(TextNode.of(Component.literal(e.name.isEmpty() ? e.id : e.name)).color(t.ink()).shadow(false)
+            .maxWidth((int) Math.max(30, rowW - back.width() - delete.width() - 20)).ellipsis(true));
+        top.spacer();
+        top.item(delete);
+        page.item(top);
+
+        List<Component> problems = new ArrayList<>();
+        for (String code : e.problems) {
+            problems.add(Component.translatable("duels_ld.tournament." + code));
+        }
+        problemsBox(page, t, rowW, problems);
+        Form meta = metaForm(e);
+        section(page, t, rowW, Component.translatable(L + "schedule.section.entry"), meta, meta.fields(), focusKey, draft);
+        settingsSections(page, t, rowW, entryForm(e), focusKey, draft);
+        return page;
+    }
+
+    private void confirmDelete(AdminView.ScheduleEntry e) {
+        VectorCanvas canvas = canvas();
+        if (canvas == null) {
+            return;
+        }
+        Theme t = theme();
+        float inner = 240;
+        Flex box = dialog(t, inner);
+        box.item(TextNode.of(Component.translatable("duels_ld.tournament.screen.confirm.title")).color(t.danger()).shadow(false));
+        box.item(wrapped(Component.translatable(L + "schedule.delete.confirm", e.name.isEmpty() ? e.id : e.name),
+            t.ink(), inner, 1f));
+        Modal[] modal = new Modal[1];
+        Flex buttons = Flex.row().gap(6).justify(Justify.END);
+        buttons.sizing(Sizing.fill(), Sizing.content());
+        Button keep = button(t, Component.translatable(L + "cancel.keep"), Kind.NORMAL, () -> modal[0].close());
+        buttons.item(keep);
+        buttons.item(button(t, Component.translatable(L + "schedule.delete"), Kind.DANGER, () -> {
+            modal[0].close();
+            send("schedule_remove", e.id, "");
+        }));
+        box.item(buttons);
+        modal[0] = Modal.open(canvas, box);
+        canvas.focus(keep);
     }
 
     private Flex footer(Theme t, float w) {

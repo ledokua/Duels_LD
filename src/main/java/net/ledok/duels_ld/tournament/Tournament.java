@@ -78,6 +78,15 @@ public final class Tournament {
     @Nullable public Bracket bracket;
     @Nullable public UUID champion;
     public long finishedAt;
+    /** Places 2–4 at the finish (null = nobody). {@code thirdShared}: rounds-only tie, {@link #fourth} is also 3rd. */
+    @Nullable public UUID second;
+    @Nullable public UUID third;
+    @Nullable public UUID fourth;
+    public boolean thirdShared;
+    /** How 3rd was decided: rounds, match, walkover, shared, or "". */
+    public String thirdHow = "";
+    /** Players who got their place reward (places 2–4; the champion uses {@link #rewardGiven}). */
+    public List<UUID> rewarded = new ArrayList<>();
     public boolean rewardGiven;
     public List<AuditEntry> audit = new ArrayList<>();
     /** Scheduled tournaments: when registration closes and the bracket starts (epoch ms); 0 = closed by staff. */
@@ -90,6 +99,8 @@ public final class Tournament {
     public List<UUID> notifyCancelled = new ArrayList<>();
     /** Already postponed once for too few players online. */
     public boolean postponed;
+    /** Registration reminders already sent (minutes before {@link #startsAt}: 60, 15, 5), so a restart doesn't resend. */
+    public List<Integer> remindersSent = new ArrayList<>();
 
     public Tournament() {
     }

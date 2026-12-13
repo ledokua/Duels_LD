@@ -460,7 +460,8 @@ final class TournamentRounds {
         TournamentRound run = duel.getTournament();
         ArenaManager.Arena arena = duel.getArenaName() == null ? null : ArenaManager.getArena(duel.getArenaName());
         // Traps, summons, projectiles and items of the last round.
-        ArenaCleanup.onFightStart(server, duel.getArenaName(), "round", run.seriesId);
+        ArenaCleanup.onFightStart(server, duel.getArenaName(), "round",
+                net.ledok.duels_ld.tournament.SeriesKey.of(run.tournamentId, run.seriesId));
         for (ServerPlayer p : online(server, run)) {
             resetFighter(p);
             if (arena != null) {

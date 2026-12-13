@@ -26,10 +26,33 @@ public final class BracketView {
     public String viewer = "";
     public String champion = "";
     public int entrants;
+    /** Open tournaments for the header switcher (this one included); shown when there are two or more. */
+    public List<Choice> tournaments = new ArrayList<>();
     /** Arenas resting after an Auto-Mode match. */
     public List<ArenaBreak> breaks = new ArrayList<>();
     /** rounds.get(r).get(i): round r (0 = first), pairing i from the top. Empty before the bracket is seeded. */
     public List<List<Match>> rounds = new ArrayList<>();
+    /** The 3rd-place match (id "p3"), drawn under the final; null when none is played. */
+    public Match thirdPlace;
+    /** At the finish: places 1–4 (a shared 3rd shows two entries with place 3). */
+    public List<Placing> placings = new ArrayList<>();
+    /** How 3rd was decided: rounds, match, walkover, shared, or "". */
+    public String thirdHow = "";
+
+    public static final class Choice {
+        public String id = "";
+        public String name = "";
+        /** {@link Tournament.State} name. */
+        public String state = "";
+    }
+
+    public static final class Placing {
+        public int place;
+        public String name = "";
+        public String uuid = "";
+        /** Rounds won–lost over the whole tournament, e.g. "7–3". */
+        public String record = "";
+    }
 
     public static final class ArenaBreak {
         public String arena = "";
@@ -67,6 +90,8 @@ public final class BracketView {
         /** Withdrew or disqualified. */
         public boolean out;
         public int score;
+        /** This player's rounds won–lost over the whole tournament ("" for empty slots and BYEs). */
+        public String record = "";
         /** In a running round: the kit's class name ("paladin_holy") and an item id for its icon; "" = none. */
         public String kit = "";
         public String kitIcon = "";

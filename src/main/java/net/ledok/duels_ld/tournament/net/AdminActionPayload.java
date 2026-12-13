@@ -16,10 +16,12 @@ import net.minecraft.resources.ResourceLocation;
  *   <li>{@code set} ({@code key}, {@code value}): one setting, as {@code /duel tournament set}.</li>
  *   <li>{@code save_defaults}: the open tournament's settings become the defaults for new ones.</li>
  *   <li>{@code bracket}: open the bracket screen.</li>
+ *   <li>{@code select} ({@code value} = tournament id): the tournament this staff member's panel shows.</li>
  * </ul>
- * The server answers with a chat line (result) and a fresh {@link AdminSyncPayload}.
+ * {@code tournament}: the tournament the action is for (1.13.0, trailing field; "" from older clients = the one their
+ * panel shows, or the only open one). The server answers with a chat line (result) and a fresh {@link AdminSyncPayload}.
  */
-public record AdminActionPayload(String action, String key, String value) implements CustomPacketPayload {
+public record AdminActionPayload(String action, String key, String value, String tournament) implements CustomPacketPayload {
     public static final Type<AdminActionPayload> TYPE =
         new Type<>(ResourceLocation.fromNamespaceAndPath(DuelsLdMod.MOD_ID, "tournament_admin_action"));
 
@@ -28,8 +30,14 @@ public record AdminActionPayload(String action, String key, String value) implem
             buf.writeUtf(p.action, 32);
             buf.writeUtf(p.key, 64);
             buf.writeUtf(p.value, 1024);
+            buf.writeUtf(p.tournament, 32);
         },
-        buf -> new AdminActionPayload(buf.readUtf(32), buf.readUtf(64), buf.readUtf(1024)));
+        buf -> new AdminActionPayload(buf.readUtf(32), buf.readUtf(64), buf.readUtf(1024),
+            buf.isReadable() ? buf.readUtf(32) : ""));
+
+    public AdminActionPayload(String action, String key, String value) {
+        this(action, key, value, "");
+    }
 
     @Override
     public Type<? extends CustomPacketPayload> type() {

@@ -14,6 +14,10 @@ public final class AdminView {
 
     /** False: no open tournament (only Create and the history are shown). */
     public boolean active;
+    /** Every open tournament, oldest first, for the panel's picker. */
+    public List<Choice> tournaments = new ArrayList<>();
+    /** The selected tournament (this staff member's choice, kept on the server); "" = none. Same as {@link #id}. */
+    public String selected = "";
     public String id = "";
     public String name = "";
     /** {@link Tournament.State} name. */
@@ -25,6 +29,45 @@ public final class AdminView {
     public int kitCount = -1;
     /** Lang keys ({@code duels_ld.tournament.invalid.*}) of what is wrong with the settings now; empty = fine. */
     public List<String> problems = new ArrayList<>();
+    /** The weekly schedule (Schedule tab): its time zone id and entries. */
+    public String scheduleZone = "";
+    public List<ScheduleEntry> schedule = new ArrayList<>();
+
+    public static final class ScheduleEntry {
+        public String id = "";
+        public String name = "";
+        public boolean enabled;
+        /** MONDAY … SUNDAY. */
+        public String day = "";
+        /** HH:mm in {@link #scheduleZone}. */
+        public String time = "";
+        public int registrationHours;
+        /** Next start and registration opening (epoch ms, server clock). */
+        public long nextStart;
+        public long opensAt;
+        /** The tournament settings this entry's tournaments get (same shape as {@link AdminView#fields}). */
+        public List<Field> fields = new ArrayList<>();
+        /** Lang keys ({@code duels_ld.tournament.} + code) of what keeps it from running; empty = fine. */
+        public List<String> problems = new ArrayList<>();
+    }
+
+    public static final class Choice {
+        public String id = "";
+        public String name = "";
+        /** {@link Tournament.State} name. */
+        public String state = "";
+        /** Signed up and not withdrawn. */
+        public int entrants;
+    }
+
+    /** Every arena (for the arena picker): name, and whether it is ready for 1v1 now. */
+    public List<ArenaOption> arenaOptions = new ArrayList<>();
+
+    public static final class ArenaOption {
+        public String id = "";
+        public boolean ready;
+    }
+
     /** Newest first, at most 50. */
     public List<Audit> audit = new ArrayList<>();
     /** Finished and cancelled tournaments, newest first, at most 20. */

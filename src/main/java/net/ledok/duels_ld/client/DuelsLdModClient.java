@@ -122,6 +122,10 @@ public class DuelsLdModClient implements ClientModInitializer {
                 }
             }));
 
+        // Tournament notices (registration open, reminders): a toast with a bell.
+        ClientPlayNetworking.registerGlobalReceiver(net.ledok.duels_ld.tournament.net.TournamentToastPayload.TYPE, (payload, context) ->
+            context.client().execute(() -> TournamentToast.show(payload.title(), payload.text())));
+
         EdenModerationBridge.register();
         ArenaOverlayRenderer.register();
 

@@ -23,6 +23,13 @@ import java.util.UUID;
 public final class Bracket {
     public int size;
     public List<List<Series>> rounds = new ArrayList<>();
+    /**
+     * The 3rd-place match (id {@value #THIRD_ID}) between the two semifinal losers, when one is played; it sits in the
+     * final's round, after the final, and feeds nothing.
+     */
+    @Nullable public Series third;
+
+    public static final String THIRD_ID = "p3";
 
     public Bracket() {
     }
@@ -106,22 +113,60 @@ public final class Bracket {
 
     @Nullable
     public Series find(String id) {
-        for (List<Series> round : rounds) {
-            for (Series s : round) {
-                if (s.id.equalsIgnoreCase(id)) return s;
-            }
+        for (Series s : all()) {
+            if (s.id.equalsIgnoreCase(id)) return s;
         }
         return null;
+    }
+
+    /** {@link #rounds} plus, when there is one, a last list holding only the 3rd-place match. */
+    public List<List<Series>> roundsWithThird() {
+        if (third == null) return rounds;
+        List<List<Series>> out = new ArrayList<>(rounds);
+        out.add(List.of(third));
+        return out;
+    }
+
+    /** Every pairing, round by round, with the 3rd-place match last. */
+    public List<Series> all() {
+        List<Series> out = new ArrayList<>();
+        for (List<Series> round : rounds) out.addAll(round);
+        if (third != null) out.add(third);
+        return out;
+    }
+
+    public boolean isThird(Series s) {
+        return s == third;
+    }
+
+    /** The two semifinals, or an empty list when the bracket has fewer than 2 rounds. */
+    public List<Series> semifinals() {
+        return rounds.size() < 2 ? List.of() : rounds.get(rounds.size() - 2);
+    }
+
+    /** Creates the 3rd-place match for the two semifinal losers (PENDING). Replaces an old one that hadn't started. */
+    public Series openThird(UUID a, UUID b) {
+        Series s = new Series();
+        s.id = THIRD_ID;
+        s.round = rounds.size() - 1;
+        s.index = 1;
+        s.a = a;
+        s.b = b;
+        s.status = Series.Status.PENDING;
+        third = s;
+        return s;
     }
 
     /** The pairing the winner of {@code s} goes to, or null for the final. */
     @Nullable
     public Series next(Series s) {
+        if (s == third) return null;
         return s.round + 1 < rounds.size() ? rounds.get(s.round + 1).get(s.index / 2) : null;
     }
 
     /** The two pairings that feed {@code s}, or an empty list in the first round. */
     public List<Series> feeders(Series s) {
+        if (s == third) return semifinals();
         if (s.round == 0) return List.of();
         List<Series> prev = rounds.get(s.round - 1);
         return List.of(prev.get(s.index * 2), prev.get(s.index * 2 + 1));
@@ -130,10 +175,8 @@ public final class Bracket {
     /** The player's current pairing: the lowest one not completed that has them, or null (out, or champion). */
     @Nullable
     public Series current(UUID player) {
-        for (List<Series> round : rounds) {
-            for (Series s : round) {
-                if (!s.isCompleted() && s.has(player)) return s;
-            }
+        for (Series s : all()) {
+            if (!s.isCompleted() && s.has(player)) return s;
         }
         return null;
     }
@@ -151,10 +194,8 @@ public final class Bracket {
     /** Pairings that can start: PENDING, lowest round first, top to bottom (spec §4's queue order). */
     public List<Series> ready() {
         List<Series> out = new ArrayList<>();
-        for (List<Series> round : rounds) {
-            for (Series s : round) {
-                if (s.status == Series.Status.PENDING && s.isPlayable()) out.add(s);
-            }
+        for (Series s : all()) {
+            if (s.status == Series.Status.PENDING && s.isPlayable()) out.add(s);
         }
         out.sort(Comparator.<Series>comparingInt(s -> s.round).thenComparingInt(s -> s.index));
         return out;
@@ -168,26 +209,24 @@ public final class Bracket {
         boolean changed = true;
         while (changed) {
             changed = false;
-            for (List<Series> round : rounds) {
-                for (Series s : round) {
-                    if (s.isCompleted()) continue;
-                    boolean knownA = s.isKnown(Series.SIDE_A);
-                    boolean knownB = s.isKnown(Series.SIDE_B);
-                    boolean outA = s.isOut(Series.SIDE_A);
-                    boolean outB = s.isOut(Series.SIDE_B);
-                    if (outA && outB) {
-                        finish(s, Series.NOBODY, s.byeA && s.byeB ? "bye" : "double_forfeit");
-                        changed = true;
-                    } else if (outA && knownB) {
-                        finish(s, Series.SIDE_B, s.byeA ? "bye" : "forfeit");
-                        changed = true;
-                    } else if (outB && knownA) {
-                        finish(s, Series.SIDE_A, s.byeB ? "bye" : "forfeit");
-                        changed = true;
-                    } else if (s.status == Series.Status.WAITING && s.isPlayable()) {
-                        s.status = Series.Status.PENDING;
-                        changed = true;
-                    }
+            for (Series s : all()) {
+                if (s.isCompleted()) continue;
+                boolean knownA = s.isKnown(Series.SIDE_A);
+                boolean knownB = s.isKnown(Series.SIDE_B);
+                boolean outA = s.isOut(Series.SIDE_A);
+                boolean outB = s.isOut(Series.SIDE_B);
+                if (outA && outB) {
+                    finish(s, Series.NOBODY, s.byeA && s.byeB ? "bye" : "double_forfeit");
+                    changed = true;
+                } else if (outA && knownB) {
+                    finish(s, Series.SIDE_B, s.byeA ? "bye" : "forfeit");
+                    changed = true;
+                } else if (outB && knownA) {
+                    finish(s, Series.SIDE_A, s.byeB ? "bye" : "forfeit");
+                    changed = true;
+                } else if (s.status == Series.Status.WAITING && s.isPlayable()) {
+                    s.status = Series.Status.PENDING;
+                    changed = true;
                 }
             }
         }
@@ -252,6 +291,8 @@ public final class Bracket {
      * one.
      */
     public boolean canReopen(Series s) {
+        // A semifinal's loser plays (or played) the 3rd-place match.
+        if (third != null && semifinals().contains(s) && (third.isStarted() || third.isCompleted())) return false;
         Series next = next(s);
         if (next == null) return true;
         if (next.isStarted()) return false;
@@ -265,6 +306,7 @@ public final class Bracket {
      */
     public boolean reopen(Series s) {
         if (!canReopen(s)) return false;
+        if (third != null && semifinals().contains(s)) third = null;
         Series next = next(s);
         if (next != null && s.isCompleted()) {
             if (s.index % 2 == 0) {
@@ -299,7 +341,7 @@ public final class Bracket {
      */
     @Nullable
     public List<Series> fillEmpty(Series s, int side, @Nullable UUID player) {
-        if (s.isCompleted() || s.isKnown(side)) return null;
+        if (s == third || s.isCompleted() || s.isKnown(side)) return null;
         List<Series> started = new ArrayList<>();
         if (s.round > 0) {
             Series feeder = feeders(s).get(side == Series.SIDE_A ? 0 : 1);

@@ -2,6 +2,7 @@ package net.ledok.duels_ld.command;
 
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.ArgumentBuilder;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
@@ -15,32 +16,77 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.commands.arguments.GameProfileArgument;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.level.ServerPlayer;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
- * {@code /duel tournament …}. Players: join, leave, bracket, ready accept|decline. Staff (permission 2): create,
- * settings, set, open, close, cancel, start [force], award, restart, dq. Brigadier merges this into the existing {@code /duel} node.
+ * {@code /duel tournament …}. Players: join [id], leave, bracket [id], chat [id], ready accept|decline. Staff
+ * (permission 2 or the staff node): create, admin, and the tournament commands (settings, set, open, close, cancel,
+ * pause, resume, start [force], award, restart, dq). Several tournaments may be open: a staff command takes the
+ * tournament id first ({@code /duel tournament t3 open}); without it, it works when exactly one is open. Brigadier
+ * merges this into the existing {@code /duel} node.
  */
 public final class TournamentCommand {
     private TournamentCommand() {
     }
 
-    private static final SuggestionProvider<CommandSourceStack> SERIES = (ctx, builder) -> {
-        Tournament t = TournamentManager.active();
-        List<String> ids = new ArrayList<>();
-        if (t != null && t.bracket != null) {
-            for (List<Series> round : t.bracket.rounds) {
-                for (Series s : round) ids.add(s.id);
-            }
-        }
-        return SharedSuggestionProvider.suggest(ids, builder);
+    /** Where a staff command finds its tournament: the id argument, or the only open one. */
+    private interface Target {
+        /** The tournament, or null after a failure message was sent. */
+        @Nullable
+        Tournament get(CommandContext<CommandSourceStack> ctx);
+    }
+
+    private static final Target BY_ID = ctx -> {
+        String id = StringArgumentType.getString(ctx, "id");
+        Tournament t = TournamentManager.get(id);
+        if (t == null) ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.unknown_id", id));
+        return t;
     };
+
+    private static final Target ONLY_OPEN = ctx -> {
+        List<Tournament> open = TournamentManager.open();
+        if (open.size() == 1) return open.get(0);
+        if (open.isEmpty()) {
+            ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.none"));
+        } else {
+            ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.which",
+                    String.join(", ", open.stream().map(t -> t.id + " (" + t.displayName() + ")").toList())));
+        }
+        return null;
+    };
+
+    /** Ids of open tournaments (staff), or of those in registration (players' join). */
+    private static final SuggestionProvider<CommandSourceStack> OPEN_IDS = (ctx, builder) ->
+            SharedSuggestionProvider.suggest(TournamentManager.open().stream().map(t -> t.id).toList(), builder);
+
+    private static final SuggestionProvider<CommandSourceStack> REGISTRATION_IDS = (ctx, builder) ->
+            SharedSuggestionProvider.suggest(TournamentManager.inRegistration().stream().map(t -> t.id).toList(), builder);
+
+    private static final SuggestionProvider<CommandSourceStack> ALL_IDS = (ctx, builder) ->
+            SharedSuggestionProvider.suggest(TournamentManager.all().stream().map(t -> t.id).toList(), builder);
+
+    private static SuggestionProvider<CommandSourceStack> series(boolean scoped) {
+        return (ctx, builder) -> {
+            Tournament t = scoped ? TournamentManager.get(StringArgumentType.getString(ctx, "id")) : TournamentManager.single();
+            List<String> ids = new ArrayList<>();
+            if (t != null && t.bracket != null) {
+                for (List<Series> round : t.bracket.roundsWithThird()) {
+                    for (Series s : round) ids.add(s.id);
+                }
+            }
+            return SharedSuggestionProvider.suggest(ids, builder);
+        };
+    }
 
     private static final SuggestionProvider<CommandSourceStack> KEYS =
             (ctx, builder) -> SharedSuggestionProvider.suggest(SettingsEditor.keys(), builder);
@@ -50,76 +96,110 @@ public final class TournamentCommand {
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal("tournament")
-                .then(Commands.literal("join").executes(ctx -> reply(ctx, TournamentManager.join(ctx.getSource().getPlayerOrException()))))
+                .then(Commands.literal("join")
+                        .executes(TournamentCommand::joinDefault)
+                        .then(Commands.argument("id", StringArgumentType.word()).suggests(REGISTRATION_IDS).executes(ctx -> {
+                            String id = StringArgumentType.getString(ctx, "id");
+                            Tournament t = TournamentManager.get(id);
+                            if (t == null) {
+                                ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.unknown_id", id));
+                                return 0;
+                            }
+                            return reply(ctx, TournamentManager.join(ctx.getSource().getPlayerOrException(), t));
+                        })))
                 .then(Commands.literal("leave").executes(ctx ->
                         reply(ctx, TournamentManager.leave(ctx.getSource().getServer(), ctx.getSource().getPlayerOrException()))))
                 .then(Commands.literal("bracket")
                         .executes(ctx -> bracket(ctx, null))
-                        .then(Commands.argument("id", StringArgumentType.word()).executes(ctx ->
+                        .then(Commands.argument("id", StringArgumentType.word()).suggests(ALL_IDS).executes(ctx ->
                                 bracket(ctx, StringArgumentType.getString(ctx, "id")))))
+                .then(Commands.literal("chat")
+                        .executes(ctx -> chatBracket(ctx, null))
+                        .then(Commands.argument("id", StringArgumentType.word()).suggests(ALL_IDS).executes(ctx ->
+                                chatBracket(ctx, StringArgumentType.getString(ctx, "id")))))
                 .then(Commands.literal("ready")
                         .then(Commands.literal("accept").executes(ctx ->
                                 reply(ctx, TournamentManager.ready(ctx.getSource().getPlayerOrException(), true))))
                         .then(Commands.literal("decline").executes(ctx ->
                                 reply(ctx, TournamentManager.ready(ctx.getSource().getPlayerOrException(), false)))))
-                .then(staff("start")
-                        .then(Commands.argument("series", StringArgumentType.word()).suggests(SERIES)
-                                .executes(ctx -> reply(ctx, TournamentManager.start(ctx.getSource().getServer(),
-                                        ctx.getSource().getPlayer(), StringArgumentType.getString(ctx, "series"), false, "")))
-                                .then(Commands.literal("force")
-                                        .executes(ctx -> reply(ctx, TournamentManager.start(ctx.getSource().getServer(),
-                                                ctx.getSource().getPlayer(), StringArgumentType.getString(ctx, "series"), true, "")))
-                                        .then(Commands.argument("reason", StringArgumentType.greedyString())
-                                                .executes(ctx -> reply(ctx, TournamentManager.start(ctx.getSource().getServer(),
-                                                        ctx.getSource().getPlayer(), StringArgumentType.getString(ctx, "series"), true,
-                                                        StringArgumentType.getString(ctx, "reason"))))))))
-                .then(staff("pause").executes(ctx -> reply(ctx,
-                        TournamentManager.pause(ctx.getSource().getServer(), ctx.getSource().getPlayer(), true))))
-                .then(staff("resume").executes(ctx -> reply(ctx,
-                        TournamentManager.pause(ctx.getSource().getServer(), ctx.getSource().getPlayer(), false))))
-                .then(Commands.literal("chat").executes(ctx -> chatBracket(ctx)))
                 .then(staff("create")
                         .executes(ctx -> reply(ctx, TournamentManager.create(ctx.getSource().getPlayer(), "")))
                         .then(Commands.argument("name", StringArgumentType.greedyString()).executes(ctx ->
                                 reply(ctx, TournamentManager.create(ctx.getSource().getPlayer(), StringArgumentType.getString(ctx, "name"))))))
-                .then(staff("settings").executes(TournamentCommand::settings))
-                .then(staff("set")
-                        .then(Commands.argument("key", StringArgumentType.word()).suggests(KEYS)
-                                .then(Commands.argument("value", StringArgumentType.greedyString()).suggests(VALUES)
-                                        .executes(ctx -> reply(ctx, TournamentManager.set(ctx.getSource().getPlayer(),
-                                                StringArgumentType.getString(ctx, "key"), StringArgumentType.getString(ctx, "value")))))))
+                .then(staff("list").executes(TournamentCommand::list))
                 .then(staff("admin").executes(ctx -> {
-                    net.minecraft.server.level.ServerPlayer player = ctx.getSource().getPlayerOrException();
+                    ServerPlayer player = ctx.getSource().getPlayerOrException();
                     if (net.ledok.duels_ld.tournament.AdminSync.open(player)) return 1;
                     ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.admin.no_client"));
                     return 0;
-                }))
-                .then(staff("open").executes(ctx -> reply(ctx, TournamentManager.open(ctx.getSource().getServer()))))
-                .then(staff("close").executes(ctx -> reply(ctx, TournamentManager.close(ctx.getSource().getServer()))))
-                .then(staff("cancel").executes(ctx -> reply(ctx, TournamentManager.cancel(ctx.getSource().getServer()))))
-                .then(staff("award")
-                        .then(Commands.argument("series", StringArgumentType.word()).suggests(SERIES)
-                                .then(Commands.argument("side", StringArgumentType.word())
-                                        .suggests((ctx, b) -> SharedSuggestionProvider.suggest(List.of("a", "b"), b))
-                                        .executes(ctx -> award(ctx, ""))
-                                        .then(Commands.argument("reason", StringArgumentType.greedyString())
-                                                .executes(ctx -> award(ctx, StringArgumentType.getString(ctx, "reason")))))))
-                .then(staff("restart")
-                        .then(Commands.argument("series", StringArgumentType.word()).suggests(SERIES)
-                                .executes(ctx -> restart(ctx, ""))
-                                .then(Commands.argument("reason", StringArgumentType.greedyString())
-                                        .executes(ctx -> restart(ctx, StringArgumentType.getString(ctx, "reason"))))))
-                .then(staff("dq")
-                        .then(Commands.argument("player", GameProfileArgument.gameProfile())
-                                .executes(ctx -> disqualify(ctx, ""))
-                                .then(Commands.argument("reason", StringArgumentType.greedyString())
-                                        .executes(ctx -> disqualify(ctx, StringArgumentType.getString(ctx, "reason"))))));
+                }));
+        // The tournament commands twice: without an id (exactly one open) and after the id ("/duel tournament t3 open").
+        tournamentCommands(root, ONLY_OPEN, false);
+        tournamentCommands(root, BY_ID, true);
         dispatcher.register(Commands.literal("duel").then(root));
     }
 
+    /**
+     * Adds the staff commands that act on one tournament: straight under {@code parent} (exactly one open), or with
+     * {@code scoped} under an {@code <id>} argument, so they read the id from their context.
+     */
+    private static void tournamentCommands(ArgumentBuilder<CommandSourceStack, ?> parent, Target target, boolean scoped) {
+        ArgumentBuilder<CommandSourceStack, ?> node = scoped
+                ? Commands.argument("id", StringArgumentType.word()).requires(TournamentCommand::isStaff).suggests(OPEN_IDS)
+                : parent;
+        SuggestionProvider<CommandSourceStack> series = series(scoped);
+        node.then(staff("start")
+                        .then(Commands.argument("series", StringArgumentType.word()).suggests(series)
+                                .executes(ctx -> start(ctx, target, false, ""))
+                                .then(Commands.literal("force")
+                                        .executes(ctx -> start(ctx, target, true, ""))
+                                        .then(Commands.argument("reason", StringArgumentType.greedyString())
+                                                .executes(ctx -> start(ctx, target, true, StringArgumentType.getString(ctx, "reason")))))))
+                .then(staff("pause").executes(ctx -> withTarget(ctx, target, t ->
+                        TournamentManager.pause(ctx.getSource().getServer(), ctx.getSource().getPlayer(), t, true))))
+                .then(staff("resume").executes(ctx -> withTarget(ctx, target, t ->
+                        TournamentManager.pause(ctx.getSource().getServer(), ctx.getSource().getPlayer(), t, false))))
+                .then(staff("settings").executes(ctx -> settings(ctx, target)))
+                .then(staff("set")
+                        .then(Commands.argument("key", StringArgumentType.word()).suggests(KEYS)
+                                .then(Commands.argument("value", StringArgumentType.greedyString()).suggests(VALUES)
+                                        .executes(ctx -> withTarget(ctx, target, t -> TournamentManager.set(ctx.getSource().getPlayer(), t,
+                                                StringArgumentType.getString(ctx, "key"), StringArgumentType.getString(ctx, "value")))))))
+                .then(staff("open").executes(ctx -> withTarget(ctx, target, t ->
+                        TournamentManager.openRegistration(ctx.getSource().getServer(), t))))
+                .then(staff("close").executes(ctx -> withTarget(ctx, target, t ->
+                        TournamentManager.close(ctx.getSource().getServer(), t))))
+                .then(staff("cancel").executes(ctx -> withTarget(ctx, target, t ->
+                        TournamentManager.cancel(ctx.getSource().getServer(), t))))
+                .then(staff("award")
+                        .then(Commands.argument("series", StringArgumentType.word()).suggests(series)
+                                .then(Commands.argument("side", StringArgumentType.word())
+                                        .suggests((ctx, b) -> SharedSuggestionProvider.suggest(List.of("a", "b"), b))
+                                        .executes(ctx -> award(ctx, target, ""))
+                                        .then(Commands.argument("reason", StringArgumentType.greedyString())
+                                                .executes(ctx -> award(ctx, target, StringArgumentType.getString(ctx, "reason")))))))
+                .then(staff("restart")
+                        .then(Commands.argument("series", StringArgumentType.word()).suggests(series)
+                                .executes(ctx -> restart(ctx, target, ""))
+                                .then(Commands.argument("reason", StringArgumentType.greedyString())
+                                        .executes(ctx -> restart(ctx, target, StringArgumentType.getString(ctx, "reason"))))))
+                .then(staff("dq")
+                        .then(Commands.argument("player", GameProfileArgument.gameProfile())
+                                .executes(ctx -> disqualify(ctx, scoped ? target : null, ""))
+                                .then(Commands.argument("reason", StringArgumentType.greedyString())
+                                        .executes(ctx -> disqualify(ctx, scoped ? target : null, StringArgumentType.getString(ctx, "reason"))))));
+        if (scoped) {
+            parent.then(node); // after its children: then() builds the node now
+        }
+    }
+
+    private static boolean isStaff(CommandSourceStack source) {
+        return source.hasPermission(2)
+                || (source.getPlayer() != null && net.ledok.duels_ld.tournament.StaffRights.isStaff(source.getPlayer()));
+    }
+
     private static LiteralArgumentBuilder<CommandSourceStack> staff(String name) {
-        return Commands.literal(name).requires(source -> source.hasPermission(2)
-                || (source.getPlayer() != null && net.ledok.duels_ld.tournament.StaffRights.isStaff(source.getPlayer())));
+        return Commands.literal(name).requires(TournamentCommand::isStaff);
     }
 
     private static int reply(CommandContext<CommandSourceStack> ctx, TournamentManager.Result result) {
@@ -131,13 +211,43 @@ public final class TournamentCommand {
         return 0;
     }
 
-    private static int bracket(CommandContext<CommandSourceStack> ctx, String id) {
-        Tournament t = id == null ? TournamentManager.latest() : TournamentManager.get(id);
+    private static int withTarget(CommandContext<CommandSourceStack> ctx, Target target,
+                                  java.util.function.Function<Tournament, TournamentManager.Result> action) {
+        Tournament t = target.get(ctx);
+        return t == null ? 0 : reply(ctx, action.apply(t));
+    }
+
+    // ---- players ----
+
+    /** {@code join} without an id: joins the only tournament in registration; with several, lists them with [Join]. */
+    private static int joinDefault(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        List<Tournament> open = TournamentManager.inRegistration();
+        if (open.size() <= 1) {
+            return reply(ctx, TournamentManager.join(player, open.isEmpty() ? null : open.get(0)));
+        }
+        ctx.getSource().sendSystemMessage(Component.translatable("duels_ld.tournament.join.choose").withStyle(ChatFormatting.GOLD));
+        for (Tournament t : open) {
+            int max = t.settings.maxParticipants;
+            MutableComponent line = Component.literal(" ").append(Component.translatable("duels_ld.tournament.join.line",
+                    t.displayName(), "Bo" + t.settings.bestOf, t.entrants.size(),
+                    max == 0 ? Component.translatable("duels_ld.tournament.limit.unlimited") : Component.literal(String.valueOf(max)))
+                    .withStyle(ChatFormatting.YELLOW));
+            line.append(" ").append(TournamentManager.joinButton(t));
+            ctx.getSource().sendSystemMessage(line);
+        }
+        return 1;
+    }
+
+    /** No id: the player's own tournament, else the newest. */
+    private static int bracket(CommandContext<CommandSourceStack> ctx, @Nullable String id) {
+        ServerPlayer viewer = ctx.getSource().getPlayer();
+        Tournament t = id == null ? TournamentManager.defaultFor(viewer == null ? null : viewer.getUUID()) : TournamentManager.get(id);
         if (t == null) {
-            ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.none"));
+            ctx.getSource().sendFailure(Component.translatable(id == null ? "duels_ld.tournament.error.none"
+                    : "duels_ld.tournament.error.unknown_id", id));
             return 0;
         }
-        ServerPlayer viewer = ctx.getSource().getPlayer();
         if (viewer != null && net.ledok.duels_ld.tournament.BracketSync.open(viewer, t)) {
             return 1;
         }
@@ -148,10 +258,12 @@ public final class TournamentCommand {
     }
 
     /** The chat view of the bracket (also what clients without the screen get). */
-    private static int chatBracket(CommandContext<CommandSourceStack> ctx) {
-        Tournament t = TournamentManager.latest();
+    private static int chatBracket(CommandContext<CommandSourceStack> ctx, @Nullable String id) {
+        ServerPlayer viewer = ctx.getSource().getPlayer();
+        Tournament t = id == null ? TournamentManager.defaultFor(viewer == null ? null : viewer.getUUID()) : TournamentManager.get(id);
         if (t == null) {
-            ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.none"));
+            ctx.getSource().sendFailure(Component.translatable(id == null ? "duels_ld.tournament.error.none"
+                    : "duels_ld.tournament.error.unknown_id", id));
             return 0;
         }
         for (Component line : TournamentManager.describe(t)) {
@@ -160,12 +272,32 @@ public final class TournamentCommand {
         return 1;
     }
 
-    private static int settings(CommandContext<CommandSourceStack> ctx) {
-        Tournament t = TournamentManager.active();
-        if (t == null) {
+    // ---- staff ----
+
+    /** Every open tournament: id, name, state, players; the id runs the scoped commands. */
+    private static int list(CommandContext<CommandSourceStack> ctx) {
+        List<Tournament> open = TournamentManager.open();
+        if (open.isEmpty()) {
             ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.none"));
             return 0;
         }
+        ctx.getSource().sendSystemMessage(Component.translatable("duels_ld.tournament.list.header", open.size())
+                .withStyle(ChatFormatting.GOLD));
+        for (Tournament t : open) {
+            MutableComponent id = Component.literal(t.id).withStyle(style -> style.withColor(ChatFormatting.AQUA)
+                    .withClickEvent(new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, "/duel tournament " + t.id + " ")));
+            ctx.getSource().sendSystemMessage(Component.literal(" ").append(id).append(" ")
+                    .append(Component.literal(t.displayName()).withStyle(ChatFormatting.WHITE)).append(" · ")
+                    .append(Component.translatable("duels_ld.tournament.state." + t.state.name().toLowerCase(java.util.Locale.ROOT)))
+                    .append(" · ").append(Component.translatable("duels_ld.tournament.admin.entrants", t.entrants.size()))
+                    .withStyle(ChatFormatting.GRAY));
+        }
+        return 1;
+    }
+
+    private static int settings(CommandContext<CommandSourceStack> ctx, Target target) {
+        Tournament t = target.get(ctx);
+        if (t == null) return 0;
         ctx.getSource().sendSystemMessage(Component.translatable("duels_ld.tournament.settings_header", t.displayName())
                 .withStyle(ChatFormatting.GOLD));
         for (Map.Entry<String, String> e : SettingsEditor.values(t.settings).entrySet()) {
@@ -175,7 +307,12 @@ public final class TournamentCommand {
         return 1;
     }
 
-    private static int award(CommandContext<CommandSourceStack> ctx, String reason) {
+    private static int start(CommandContext<CommandSourceStack> ctx, Target target, boolean force, String reason) {
+        return withTarget(ctx, target, t -> TournamentManager.start(ctx.getSource().getServer(), ctx.getSource().getPlayer(), t,
+                StringArgumentType.getString(ctx, "series"), force, reason));
+    }
+
+    private static int award(CommandContext<CommandSourceStack> ctx, Target target, String reason) {
         String side = StringArgumentType.getString(ctx, "side");
         int s = side.equalsIgnoreCase("a") || side.equals("1") ? Series.SIDE_A
                 : side.equalsIgnoreCase("b") || side.equals("2") ? Series.SIDE_B : Series.NONE;
@@ -183,20 +320,32 @@ public final class TournamentCommand {
             ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.bad_side", side));
             return 0;
         }
-        return reply(ctx, TournamentManager.award(ctx.getSource().getServer(), ctx.getSource().getPlayer(),
+        return withTarget(ctx, target, t -> TournamentManager.award(ctx.getSource().getServer(), ctx.getSource().getPlayer(), t,
                 StringArgumentType.getString(ctx, "series"), s, reason));
     }
 
-    private static int restart(CommandContext<CommandSourceStack> ctx, String reason) {
-        return reply(ctx, TournamentManager.restart(ctx.getSource().getPlayer(), StringArgumentType.getString(ctx, "series"), reason));
+    private static int restart(CommandContext<CommandSourceStack> ctx, Target target, String reason) {
+        return withTarget(ctx, target, t -> TournamentManager.restart(ctx.getSource().getPlayer(), t,
+                StringArgumentType.getString(ctx, "series"), reason));
     }
 
-    private static int disqualify(CommandContext<CommandSourceStack> ctx, String reason) throws CommandSyntaxException {
+    /** {@code target} null (no id given): each player's own tournament, else the only open one. */
+    private static int disqualify(CommandContext<CommandSourceStack> ctx, @Nullable Target target, String reason)
+            throws CommandSyntaxException {
         Collection<com.mojang.authlib.GameProfile> profiles = GameProfileArgument.getGameProfiles(ctx, "player");
         int done = 0;
         ServerPlayer admin = ctx.getSource().getPlayer();
         for (com.mojang.authlib.GameProfile profile : profiles) {
-            done += reply(ctx, TournamentManager.disqualify(ctx.getSource().getServer(), admin, profile.getId(), reason));
+            UUID id = profile.getId();
+            Tournament t;
+            if (target != null) {
+                t = target.get(ctx);
+            } else {
+                t = TournamentManager.of(id);
+                if (t == null) t = ONLY_OPEN.get(ctx);
+            }
+            if (t == null) continue;
+            done += reply(ctx, TournamentManager.disqualify(ctx.getSource().getServer(), admin, t, id, reason));
         }
         return done;
     }

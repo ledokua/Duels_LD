@@ -49,7 +49,7 @@ public final class TournamentSchedule {
     }
 
     private static ZoneId zone = ZoneId.of("Europe/Kyiv");
-    private static List<Entry> entries = List.of();
+    private static List<Entry> entries = new ArrayList<>();
 
     private TournamentSchedule() {
     }
@@ -59,15 +59,18 @@ public final class TournamentSchedule {
     }
 
     public static List<Entry> entries() {
-        return entries;
+        return List.copyOf(entries);
+    }
+
+    public static ZoneId zone() {
+        return zone;
     }
 
     public static void load() {
         Path file = file();
         if (!Files.exists(file)) {
             writeExample(file);
-            entries = List.of();
-            return;
+            entries = new ArrayList<>();
         }
         List<Entry> out = new ArrayList<>();
         try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
@@ -85,10 +88,9 @@ public final class TournamentSchedule {
                             LocalTime.parse(o.get("time").getAsString()),
                             o.has("registrationHours") ? o.get("registrationHours").getAsInt() : 6,
                             o.has("settings") ? o.getAsJsonObject("settings") : new JsonObject());
-                    String problem = check(e);
-                    if (problem != null) {
-                        DuelsLdMod.LOGGER.error("[Duels] Tournament schedule '{}' skipped: {}", id, problem);
-                        continue;
+                    List<String> problems = problems(e);
+                    if (!problems.isEmpty()) {
+                        DuelsLdMod.LOGGER.error("[Duels] Tournament schedule '{}' won't run until fixed: {}", id, problems);
                     }
                     out.add(e);
                 } catch (IllegalArgumentException | DateTimeException | NullPointerException e) {
@@ -98,7 +100,7 @@ public final class TournamentSchedule {
         } catch (IOException | JsonParseException | IllegalStateException | DateTimeException e) {
             DuelsLdMod.LOGGER.error("[Duels] Couldn't read {}; no scheduled tournaments", file, e);
         }
-        entries = List.copyOf(out);
+        entries = out;
         DuelsLdMod.LOGGER.info("[Duels] Tournament schedule: {} entr{} ({})", entries.size(),
                 entries.size() == 1 ? "y" : "ies", zone);
     }
@@ -126,13 +128,17 @@ public final class TournamentSchedule {
         return s.normalize();
     }
 
-    @Nullable
-    private static String check(Entry e) {
-        if (e.registrationHours() < 1 || e.registrationHours() > 24 * 6) return "registrationHours must be 1..144";
+    /** What keeps an entry from running, as lang key suffixes ({@code invalid.*} or {@code schedule.problem.*}). */
+    public static List<String> problems(Entry e) {
+        List<String> out = new ArrayList<>();
+        if (e.registrationHours() < 1 || e.registrationHours() > 24 * 6) out.add("schedule.problem.registration_hours");
         TournamentSettings s = settingsOf(e);
-        if (s == null) return "bad setting";
-        List<String> problems = s.validate(-1);
-        return problems.isEmpty() ? null : "invalid " + problems;
+        if (s == null) {
+            out.add("schedule.problem.bad_setting");
+            return out;
+        }
+        for (String p : s.validate(-1)) out.add("invalid." + p);
+        return out;
     }
 
     /** The next start of each enabled entry whose registration hasn't closed yet (start in the future). */
@@ -140,7 +146,7 @@ public final class TournamentSchedule {
         List<Occurrence> out = new ArrayList<>();
         ZonedDateTime at = ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(now), zone);
         for (Entry e : entries) {
-            if (!e.enabled()) continue;
+            if (!e.enabled() || !problems(e).isEmpty()) continue;
             ZonedDateTime start = at.with(TemporalAdjusters.nextOrSame(e.day())).with(e.time()).withSecond(0).withNano(0);
             if (!start.isAfter(at)) start = start.plusWeeks(1);
             long startMs = start.toInstant().toEpochMilli();
@@ -148,6 +154,146 @@ public final class TournamentSchedule {
         }
         out.sort(java.util.Comparator.comparingLong(Occurrence::startsAt));
         return out;
+    }
+
+    /** The next start of one entry (even when disabled), for the GUI; 0 when it can't be computed. */
+    public static long nextStart(Entry e, long now) {
+        ZonedDateTime at = ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(now), zone);
+        ZonedDateTime start = at.with(TemporalAdjusters.nextOrSame(e.day())).with(e.time()).withSecond(0).withNano(0);
+        if (!start.isAfter(at)) start = start.plusWeeks(1);
+        return start.toInstant().toEpochMilli();
+    }
+
+    // ---- editing (the admin panel's Schedule tab); each returns null or an error lang key, and saves on success ----
+
+    @Nullable
+    private static Entry find(String id) {
+        for (Entry e : entries) {
+            if (e.id().equals(id)) return e;
+        }
+        return null;
+    }
+
+    private static void replace(Entry old, Entry updated) {
+        entries.set(entries.indexOf(old), updated);
+        save();
+    }
+
+    /** A new entry, disabled, Saturday 18:00, registration 6 h before, default settings. Returns its id. */
+    public static String add() {
+        int n = entries.size() + 1;
+        while (find("t" + n) != null) n++;
+        String id = "t" + n;
+        entries.add(new Entry(id, false, "Tournament " + n, DayOfWeek.SATURDAY, LocalTime.of(18, 0), 6, new JsonObject()));
+        save();
+        return id;
+    }
+
+    @Nullable
+    public static String remove(String id) {
+        Entry e = find(id);
+        if (e == null) return "schedule.error.no_entry";
+        entries.remove(e);
+        save();
+        return null;
+    }
+
+    /** enabled, name, day (MONDAY…), time (HH:mm), registrationHours. */
+    @Nullable
+    public static String setMeta(String id, String key, String value) {
+        Entry e = find(id);
+        if (e == null) return "schedule.error.no_entry";
+        String v = value.trim();
+        try {
+            Entry updated = switch (key) {
+                case "enabled" -> new Entry(e.id(), Boolean.parseBoolean(v), e.name(), e.day(), e.time(), e.registrationHours(), e.settings());
+                case "name" -> {
+                    if (v.isEmpty() || v.length() > 48) throw new IllegalArgumentException();
+                    yield new Entry(e.id(), e.enabled(), v, e.day(), e.time(), e.registrationHours(), e.settings());
+                }
+                case "day" -> new Entry(e.id(), e.enabled(), e.name(), DayOfWeek.valueOf(v.toUpperCase(Locale.ROOT)), e.time(),
+                        e.registrationHours(), e.settings());
+                case "time" -> new Entry(e.id(), e.enabled(), e.name(), e.day(), LocalTime.parse(v.length() == 4 ? "0" + v : v),
+                        e.registrationHours(), e.settings());
+                case "registrationHours" -> {
+                    int h = Integer.parseInt(v);
+                    if (h < 1 || h > 24 * 6) throw new IllegalArgumentException();
+                    yield new Entry(e.id(), e.enabled(), e.name(), e.day(), e.time(), h, e.settings());
+                }
+                default -> null;
+            };
+            if (updated == null) return "schedule.error.unknown_key";
+            if (updated.enabled() && !problems(updated).isEmpty()) return "schedule.error.has_problems";
+            replace(e, updated);
+            return null;
+        } catch (IllegalArgumentException | DateTimeException ex) {
+            return "schedule.error.bad_value";
+        }
+    }
+
+    /**
+     * One tournament setting of an entry. The entry keeps only what differs from the defaults ({@code tournament.json}),
+     * so later default changes still reach the keys it doesn't set.
+     */
+    @Nullable
+    public static String setSetting(String id, String key, String value) {
+        Entry e = find(id);
+        if (e == null) return "schedule.error.no_entry";
+        TournamentSettings s = settingsOf(e);
+        if (s == null) s = TournamentConfig.defaults();
+        String error = SettingsEditor.set(s, key, value);
+        if (error != null) return "error." + error;
+        s.normalize();
+        List<String> invalid = s.validate(-1);
+        if (!invalid.isEmpty()) return "invalid." + invalid.get(0);
+        Map<String, String> mine = SettingsEditor.values(s);
+        Map<String, String> defaults = SettingsEditor.values(TournamentConfig.defaults());
+        JsonObject diff = new JsonObject();
+        for (Map.Entry<String, String> kv : mine.entrySet()) {
+            if (!kv.getValue().equals(defaults.get(kv.getKey()))) diff.addProperty(kv.getKey(), kv.getValue());
+        }
+        replace(e, new Entry(e.id(), e.enabled(), e.name(), e.day(), e.time(), e.registrationHours(), diff));
+        return null;
+    }
+
+    @Nullable
+    public static String setZone(String value) {
+        try {
+            zone = ZoneId.of(value.trim());
+        } catch (DateTimeException ex) {
+            return "schedule.error.bad_zone";
+        }
+        save();
+        return null;
+    }
+
+    private static void save() {
+        JsonObject root = new JsonObject();
+        root.addProperty("zone", zone.getId());
+        JsonArray list = new JsonArray();
+        for (Entry e : entries) {
+            JsonObject o = new JsonObject();
+            o.addProperty("id", e.id());
+            o.addProperty("enabled", e.enabled());
+            o.addProperty("name", e.name());
+            o.addProperty("day", e.day().name());
+            o.addProperty("time", e.time().toString());
+            o.addProperty("registrationHours", e.registrationHours());
+            o.add("settings", e.settings().deepCopy());
+            list.add(o);
+        }
+        root.add("entries", list);
+        Path file = file();
+        try {
+            Files.createDirectories(file.getParent());
+            Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+            try (Writer writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
+                new com.google.gson.GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(root, writer);
+            }
+            Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException ex) {
+            DuelsLdMod.LOGGER.error("[Duels] Couldn't write {}", file, ex);
+        }
     }
 
     private static void writeExample(Path file) {

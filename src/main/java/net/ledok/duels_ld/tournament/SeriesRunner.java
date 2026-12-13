@@ -29,7 +29,8 @@ import java.util.UUID;
  * fallback), the pre-capture guard, the arena lock and the hand-over to {@link DuelManager#startTournamentDuel}.
  *
  * <p>Arena lock: everything runs on the server thread, and an arena is taken by {@link ArenaManager#markActive} in
- * the same tick it is checked free, so two launches can't get the same arena.
+ * the same tick it is checked free, so two launches can't get the same arena. Reservations and breaks are by arena
+ * name, so they hold across tournaments. Series are keyed by {@link SeriesKey} (series ids repeat per tournament).
  */
 public final class SeriesRunner {
     private static final ResourceLocation ACCEPT = ResourceLocation.fromNamespaceAndPath("duels_ld", "tournament/accept");
@@ -42,6 +43,8 @@ public final class SeriesRunner {
         final long deadline;
         /** The arena reserved for this series (spec §4's ArenaLock). */
         final String arena;
+        /** {@link SeriesKey} of the series. */
+        final String key;
         final Set<UUID> accepted = new HashSet<>();
         final Set<UUID> declined = new HashSet<>();
         boolean waitingForArena;
@@ -51,16 +54,22 @@ public final class SeriesRunner {
             this.seriesId = seriesId;
             this.deadline = deadline;
             this.arena = arena;
+            this.key = SeriesKey.of(tournamentId, seriesId);
         }
     }
 
-    /** An arena resting after an Auto-Mode match: no auto start there until {@code endsAt}. */
+    /**
+     * An arena resting after an Auto-Mode match of {@code tournamentId}: no auto start there (by any tournament) until
+     * {@code endsAt}.
+     */
     public record Break(String tournamentId, long endsAt, String nextSeries) {
     }
 
+    /** {@link SeriesKey} → its ready check. */
     private static final Map<String, Ready> CHECKS = new LinkedHashMap<>();
-    /** Arena name → the series whose ready check holds it. */
+    /** Arena name → the {@link SeriesKey} whose ready check holds it (global: one arena, one series). */
     private static final Map<String, String> RESERVED = new LinkedHashMap<>();
+    /** Arena name → its break (arena names are unique across tournaments; the break names its tournament). */
     private static final Map<String, Break> BREAKS = new LinkedHashMap<>();
 
     private SeriesRunner() {
@@ -95,15 +104,15 @@ public final class SeriesRunner {
         return Map.copyOf(BREAKS);
     }
 
-    /** The ready-check deadline of a series, or 0. */
-    public static long readyDeadline(String seriesId) {
-        Ready r = CHECKS.get(seriesId);
+    /** The ready-check deadline of a series ({@link SeriesKey}), or 0. */
+    public static long readyDeadline(String seriesKey) {
+        Ready r = CHECKS.get(seriesKey);
         return r == null ? 0L : r.deadline;
     }
 
-    private static Ready remove(String seriesId) {
-        Ready r = CHECKS.remove(seriesId);
-        if (r != null) RESERVED.remove(r.arena, seriesId);
+    private static Ready remove(String seriesKey) {
+        Ready r = CHECKS.remove(seriesKey);
+        if (r != null) RESERVED.remove(r.arena, seriesKey);
         return r;
     }
 
@@ -134,14 +143,14 @@ public final class SeriesRunner {
     public static List<Problem> check(MinecraftServer server, Tournament t, Series s) {
         List<Problem> out = new ArrayList<>();
         if (!s.isPlayable()) out.add(Problem.INCOMPLETE);
-        if (s.isStarted() || CHECKS.containsKey(s.id)) out.add(Problem.STARTED);
+        if (s.isStarted() || CHECKS.containsKey(SeriesKey.of(t, s))) out.add(Problem.STARTED);
         if (t.bracket.currentRound() >= 0 && s.round > t.bracket.currentRound()) out.add(Problem.OUT_OF_ORDER);
         for (UUID id : new UUID[]{s.a, s.b}) {
             if (id == null) continue;
             ServerPlayer p = server.getPlayerList().getPlayer(id);
             if (p == null) {
                 if (!out.contains(Problem.OFFLINE)) out.add(Problem.OFFLINE);
-            } else if (DuelManager.isInDuel(p) || ActivityManager.isPlayerBusy(id) || isInCheck(id, s.id)) {
+            } else if (DuelManager.isInDuel(p) || ActivityManager.isPlayerBusy(id) || isInCheck(id, SeriesKey.of(t, s))) {
                 if (!out.contains(Problem.BUSY)) out.add(Problem.BUSY);
             }
         }
@@ -149,9 +158,10 @@ public final class SeriesRunner {
         return out;
     }
 
-    private static boolean isInCheck(UUID player, String exceptSeries) {
+    /** The player is in a ready check of another series, in any tournament. */
+    private static boolean isInCheck(UUID player, String exceptKey) {
         for (Ready r : CHECKS.values()) {
-            if (r.seriesId.equals(exceptSeries)) continue;
+            if (r.key.equals(exceptKey)) continue;
             Tournament t = TournamentManager.get(r.tournamentId);
             Series s = t == null || t.bracket == null ? null : t.bracket.find(r.seriesId);
             if (s != null && s.has(player)) return true;
@@ -192,9 +202,9 @@ public final class SeriesRunner {
         ArenaManager.Arena arena = freeArena(t.settings, manual);
         if (arena == null) return false;
         BREAKS.remove(arena.name);
-        RESERVED.put(arena.name, s.id);
         Ready ready = new Ready(t.id, s.id, System.currentTimeMillis() + Math.max(10, t.settings.readySeconds) * 1000L, arena.name);
-        CHECKS.put(s.id, ready);
+        RESERVED.put(arena.name, ready.key);
+        CHECKS.put(ready.key, ready);
         s.status = Series.Status.CONFIRMING;
         for (int side : new int[]{Series.SIDE_A, Series.SIDE_B}) {
             ServerPlayer p = server.getPlayerList().getPlayer(s.player(side));
@@ -276,14 +286,14 @@ public final class SeriesRunner {
             Tournament t = TournamentManager.get(ready.tournamentId);
             Series s = t == null || t.bracket == null ? null : t.bracket.find(ready.seriesId);
             if (s == null || t.state.isOver() || s.status != Series.Status.CONFIRMING) {
-                remove(ready.seriesId);
+                remove(ready.key);
                 continue;
             }
             boolean bothAnswered = ready.accepted.size() + ready.declined.size() >= 2;
             if (ready.accepted.contains(s.a) && ready.accepted.contains(s.b)) {
                 launch(server, t, s, ready);
             } else if (bothAnswered || now >= ready.deadline) {
-                remove(ready.seriesId);
+                remove(ready.key);
                 hidePrompts(server, s);
                 TournamentManager.onReadyCheckFailed(server, t, s, ready.accepted.contains(s.a), ready.accepted.contains(s.b));
             }
@@ -295,7 +305,7 @@ public final class SeriesRunner {
         ServerPlayer b = server.getPlayerList().getPlayer(s.b);
         if (a == null || b == null || DuelManager.isInDuel(a) || DuelManager.isInDuel(b)) {
             // Left or got pulled into something after accepting: whoever is still available goes on.
-            remove(ready.seriesId);
+            remove(ready.key);
             hidePrompts(server, s);
             boolean okA = a != null && !DuelManager.isInDuel(a);
             boolean okB = b != null && !DuelManager.isInDuel(b);
@@ -305,7 +315,7 @@ public final class SeriesRunner {
         // The reserved arena; if a plain duel took it meanwhile, any other free one.
         ArenaManager.Arena arena = ArenaManager.getArena(ready.arena);
         if (arena == null || ArenaManager.isActive(arena.name)) {
-            RESERVED.remove(ready.arena, ready.seriesId);
+            RESERVED.remove(ready.arena, ready.key);
             arena = freeArena(t.settings, true);
         }
         List<ArenaManager.SpawnPoint> spawnA = arena == null ? List.of() : ArenaManager.pickSpawns(arena, 1, 1);
@@ -318,7 +328,7 @@ public final class SeriesRunner {
             }
             return;
         }
-        remove(ready.seriesId);
+        remove(ready.key);
         hidePrompts(server, s);
         BREAKS.remove(arena.name);
         ArenaManager.markActive(arena.name);
@@ -341,7 +351,8 @@ public final class SeriesRunner {
             DuelsLdMod.LOGGER.warn("[Duels] Tournament {} {}: the duel didn't start.", t.id, s.id);
             return;
         }
-        server.getPlayerList().broadcastSystemMessage(tr("announce.started", s.id, t.nameOf(s.a), t.nameOf(s.b), arena.name)
+        server.getPlayerList().broadcastSystemMessage(tr("announce.started", TournamentManager.matchLabel(t, s), t.nameOf(s.a),
+                        t.nameOf(s.b), arena.name)
                 .withStyle(ChatFormatting.YELLOW), false);
     }
 
@@ -350,7 +361,7 @@ public final class SeriesRunner {
     /** Series of this tournament confirming or in the arena. */
     private static int activeCount(Tournament t) {
         int n = 0;
-        for (List<Series> round : t.bracket.rounds) {
+        for (List<Series> round : t.bracket.roundsWithThird()) {
             for (Series s : round) {
                 if (s.status == Series.Status.CONFIRMING || s.status == Series.Status.IN_PROGRESS
                         || s.status == Series.Status.PICKING) n++;
@@ -363,11 +374,13 @@ public final class SeriesRunner {
     @Nullable
     static Series nextAuto(MinecraftServer server, Tournament t) {
         for (Series s : t.bracket.ready()) {
-            if (CHECKS.containsKey(s.id)) continue;
+            String key = SeriesKey.of(t, s);
+            if (CHECKS.containsKey(key)) continue;
             boolean free = true;
             for (UUID id : new UUID[]{s.a, s.b}) {
                 ServerPlayer p = server.getPlayerList().getPlayer(id);
-                if (p != null && (DuelManager.isInDuel(p) || ActivityManager.isPlayerBusy(id) || isInCheck(id, s.id))) {
+                // Busy anywhere, also in another tournament's ready check (one player never gets two pairings).
+                if (p != null && (DuelManager.isInDuel(p) || ActivityManager.isPlayerBusy(id) || isInCheck(id, key))) {
                     free = false;
                 }
             }
@@ -377,13 +390,18 @@ public final class SeriesRunner {
     }
 
     /**
-     * Starts ready checks while the tournament is in Auto-Mode and running, up to {@code activeArenas} series at
-     * once, on arenas that aren't resting. Runs on the server whether staff are online or not.
+     * Starts ready checks for every tournament in Auto-Mode and running, up to {@code activeArenas} series each, on
+     * arenas that aren't resting or reserved. Runs on the server whether staff are online or not.
      */
     private static void autoStart(MinecraftServer server) {
-        Tournament t = TournamentManager.active();
-        if (t == null || t.bracket == null || t.state != Tournament.State.RUNNING
-                || t.settings.launchMode != TournamentSettings.LaunchMode.AUTO) return;
+        for (Tournament t : TournamentManager.open()) {
+            if (t.bracket == null || t.state != Tournament.State.RUNNING
+                    || t.settings.launchMode != TournamentSettings.LaunchMode.AUTO) continue;
+            autoStart(server, t);
+        }
+    }
+
+    private static void autoStart(MinecraftServer server, Tournament t) {
         int active = activeCount(t);
         while (active < Math.max(1, t.settings.activeArenas)) {
             Series next = nextAuto(server, t);
@@ -391,7 +409,7 @@ public final class SeriesRunner {
             if (!startReadyCheck(server, t, next, false)) return;
             TournamentManager.saveNow(t);
             server.getPlayerList().broadcastSystemMessage(Component.translatable("duels_ld.tournament.auto.started",
-                    next.id, t.nameOf(next.a), t.nameOf(next.b)).withStyle(ChatFormatting.YELLOW), false);
+                    TournamentManager.matchLabel(t, next), t.nameOf(next.a), t.nameOf(next.b)).withStyle(ChatFormatting.YELLOW), false);
             active++;
         }
     }
@@ -405,13 +423,13 @@ public final class SeriesRunner {
         BREAKS.put(s.arena, new Break(t.id, System.currentTimeMillis() + seconds * 1000L, next == null ? "" : next.id));
         if (next != null && seconds > 0) {
             server.getPlayerList().broadcastSystemMessage(Component.translatable("duels_ld.tournament.auto.break",
-                    seconds, next.id, t.nameOf(next.a), t.nameOf(next.b)).withStyle(ChatFormatting.AQUA), false);
+                    seconds, TournamentManager.matchLabel(t, next), t.nameOf(next.a), t.nameOf(next.b)).withStyle(ChatFormatting.AQUA), false);
         }
     }
 
     /** Drops a series' ready check, if any (staff action). True when there was one. */
-    static boolean dropCheck(MinecraftServer server, Series s) {
-        Ready r = remove(s.id);
+    static boolean dropCheck(MinecraftServer server, Tournament t, Series s) {
+        Ready r = remove(SeriesKey.of(t, s));
         if (r != null) {
             hidePrompts(server, s);
             return true;

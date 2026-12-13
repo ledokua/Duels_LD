@@ -22,10 +22,11 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Server side of tournaments (phase T1): create, settings, registration, seeding, staff results, the end.
+ * Server side of tournaments: create, settings, registration, seeding, staff results, the end.
  *
- * <p>Only one tournament is open (not finished or cancelled) at a time. Every change is saved at once
- * ({@link TournamentStore}). Fights come in T3; until then results are set by staff ({@code award}).
+ * <p>Several tournaments may be open at once (LeDok 2026-12-13), each with its own settings; a player is in at most
+ * one of them ({@link EntryRule}). Every staff action names its tournament. Every change is saved at once
+ * ({@link TournamentStore}).
  */
 public final class TournamentManager {
     private static final Map<String, Tournament> TOURNAMENTS = new LinkedHashMap<>();
@@ -50,12 +51,14 @@ public final class TournamentManager {
         });
         SeriesRunner.init();
         BracketSync.init();
+        TournamentNotices.init();
         AdminSync.init();
         EdenBridge.registerModerationSection(AdminSync.SECTION_ID, StaffRights.NODE);
         ServerLifecycleEvents.SERVER_STOPPED.register(srv -> {
             SeriesRunner.clear();
             BracketSync.clear();
             AdminSync.clear();
+            TournamentNotices.clear();
             TOURNAMENTS.clear();
             store = null;
             server = null;
@@ -73,41 +76,79 @@ public final class TournamentManager {
 
     // ---- lookups ----
 
-    /** The tournament that isn't finished or cancelled, or null. */
     @Nullable
-    public static Tournament active() {
-        for (Tournament t : TOURNAMENTS.values()) {
-            if (!t.state.isOver()) return t;
+    public static Tournament get(@Nullable String id) {
+        if (id == null) return null;
+        Tournament t = TOURNAMENTS.get(id);
+        if (t != null) return t;
+        for (Tournament x : TOURNAMENTS.values()) {
+            if (x.id.equalsIgnoreCase(id)) return x;
         }
         return null;
     }
 
-    @Nullable
-    public static Tournament get(String id) {
-        return TOURNAMENTS.get(id);
+    /** Every tournament that isn't finished or cancelled, oldest first. */
+    public static List<Tournament> open() {
+        List<Tournament> out = new ArrayList<>();
+        for (Tournament t : TOURNAMENTS.values()) {
+            if (!t.state.isOver()) out.add(t);
+        }
+        out.sort(java.util.Comparator.comparingLong(t -> t.createdAt));
+        return out;
     }
 
-    /** The newest tournament (active, else the last finished one), for the read-only bracket. */
+    /** Open tournaments taking sign-ups, oldest first. */
+    public static List<Tournament> inRegistration() {
+        List<Tournament> out = open();
+        out.removeIf(t -> t.state != Tournament.State.REGISTRATION);
+        return out;
+    }
+
+    /** The tournament (not over) the player is entered in and still in, or null. */
     @Nullable
-    public static Tournament latest() {
-        Tournament active = active();
-        if (active != null) return active;
-        Tournament last = null;
-        for (Tournament t : TOURNAMENTS.values()) {
-            if (last == null || t.createdAt >= last.createdAt) last = t;
+    public static Tournament of(UUID player) {
+        return EntryRule.holding(TOURNAMENTS.values(), player);
+    }
+
+    /** The only open tournament, or null when there are none or several. */
+    @Nullable
+    public static Tournament single() {
+        List<Tournament> open = open();
+        return open.size() == 1 ? open.get(0) : null;
+    }
+
+    /** The newest tournament: the newest open one, else the last one made (for the read-only bracket). */
+    @Nullable
+    public static Tournament newest() {
+        Tournament best = null;
+        for (Tournament t : open()) {
+            if (best == null || t.createdAt >= best.createdAt) best = t;
         }
-        return last;
+        if (best != null) return best;
+        for (Tournament t : TOURNAMENTS.values()) {
+            if (best == null || t.createdAt >= best.createdAt) best = t;
+        }
+        return best;
+    }
+
+    /** What a player's bracket shows by default: their own tournament, else the newest. */
+    @Nullable
+    public static Tournament defaultFor(@Nullable UUID player) {
+        Tournament own = player == null ? null : of(player);
+        return own != null ? own : newest();
     }
 
     public static List<Tournament> all() {
         return new ArrayList<>(TOURNAMENTS.values());
     }
 
-    /** The player is signed up for the open tournament and still in it (not out, not withdrawn). */
+    /** The player is signed up for an open tournament and still has a pairing (not out, not withdrawn). */
     public static boolean isCompeting(UUID player) {
-        Tournament t = active();
-        if (t == null || !t.isEntered(player) || t.withdrawn.contains(player)) return false;
-        return t.bracket == null || t.bracket.current(player) != null;
+        for (Tournament t : TOURNAMENTS.values()) {
+            if (t.state.isOver() || !t.isEntered(player) || t.withdrawn.contains(player)) continue;
+            if (t.bracket == null || t.bracket.current(player) != null) return true;
+        }
+        return false;
     }
 
     /** Eden's hub event cards need a resend (at most once a second). */
@@ -144,7 +185,7 @@ public final class TournamentManager {
     private static boolean resetStale(Tournament t) {
         if (t.bracket == null || t.state.isOver()) return false;
         boolean changed = false;
-        for (List<Series> round : t.bracket.rounds) {
+        for (List<Series> round : t.bracket.roundsWithThird()) {
             for (Series s : round) {
                 if (s.status == Series.Status.CONFIRMING || s.status == Series.Status.PICKING
                         || s.status == Series.Status.IN_PROGRESS) {
@@ -196,8 +237,12 @@ public final class TournamentManager {
     }
 
     public static Result create(@Nullable ServerPlayer admin, String name) {
-        Tournament open = active();
-        if (open != null) return Result.fail(tr("error.already_open", open.displayName()));
+        Tournament t = createNew(admin, name);
+        return Result.ok(tr("created", t.displayName(), t.id));
+    }
+
+    /** A new draft with the default settings (other tournaments may be open). */
+    public static Tournament createNew(@Nullable ServerPlayer admin, String name) {
         Tournament t = new Tournament(nextId());
         t.name = name == null ? "" : name.trim();
         t.settings = TournamentConfig.defaults();
@@ -208,7 +253,7 @@ public final class TournamentManager {
         }
         TOURNAMENTS.put(t.id, t);
         save(t);
-        return Result.ok(tr("created", t.displayName(), t.id));
+        return t;
     }
 
     /** Kits at the tournament's level, or -1 when Eden's presets aren't available (the ban rule is then skipped). */
@@ -216,14 +261,9 @@ public final class TournamentManager {
         return EdenBridge.rentalAvailable() ? EdenBridge.rentalPresets(settings.level).size() : -1;
     }
 
-    public static Result set(String key, String value) {
-        return set(null, key, value);
-    }
-
-    /** As {@link #set(String, String)}; a change while the tournament runs goes to the audit list. */
-    public static Result set(@Nullable ServerPlayer admin, String key, String value) {
-        Tournament t = active();
-        if (t == null) return Result.fail(tr("error.none"));
+    /** One setting, as {@code /duel tournament set}; a change while the tournament runs goes to the audit list. */
+    public static Result set(@Nullable ServerPlayer admin, @Nullable Tournament t, String key, String value) {
+        if (t == null || t.state.isOver()) return Result.fail(tr("error.none"));
         boolean live = LIVE_KEYS.stream().anyMatch(k -> k.equalsIgnoreCase(key));
         if (t.state != Tournament.State.DRAFT && t.state != Tournament.State.REGISTRATION && !live) {
             return Result.fail(tr("error.settings_locked"));
@@ -256,8 +296,7 @@ public final class TournamentManager {
     }
 
     /** Staff: pause or resume Auto-Mode (series already running finish). */
-    public static Result pause(MinecraftServer srv, @Nullable ServerPlayer admin, boolean pause) {
-        Tournament t = active();
+    public static Result pause(MinecraftServer srv, @Nullable ServerPlayer admin, @Nullable Tournament t, boolean pause) {
         if (t == null || (t.state != Tournament.State.RUNNING && t.state != Tournament.State.PAUSED)) {
             return Result.fail(tr("error.not_running"));
         }
@@ -269,31 +308,41 @@ public final class TournamentManager {
         return Result.ok(tr(pause ? "auto.paused" : "auto.resumed", t.displayName()));
     }
 
-    public static Result open(MinecraftServer srv) {
-        Tournament t = active();
-        if (t == null) return Result.fail(tr("error.none"));
+    /**
+     * Opens registration. With {@code registrationMinutes} > 0 (and no start set by the schedule) the start is that
+     * many minutes from now; then the scheduled start/postpone/cancel rules apply ({@link TournamentAuto}).
+     */
+    public static Result openRegistration(MinecraftServer srv, @Nullable Tournament t) {
+        if (t == null || t.state.isOver()) return Result.fail(tr("error.none"));
         if (t.state != Tournament.State.DRAFT) return Result.fail(tr("error.not_draft"));
         List<String> problems = t.settings.validate(kitCount(t.settings));
         if (!problems.isEmpty()) return Result.fail(tr("invalid." + problems.get(0)));
+        long now = System.currentTimeMillis();
         t.state = Tournament.State.REGISTRATION;
+        if (t.startsAt <= 0 && t.settings.registrationMinutes > 0) {
+            t.startsAt = now + t.settings.registrationMinutes * 60_000L;
+        }
+        t.remindersSent.clear();
+        t.remindersSent.addAll(NoticeTimes.passedAtOpen(t.startsAt, now));
         save(t);
-        srv.getPlayerList().broadcastSystemMessage(registrationAnnouncement(t), false);
+        TournamentNotices.opened(srv, t);
         return Result.ok(tr("opened", t.displayName()));
     }
 
-    private static Component registrationAnnouncement(Tournament t) {
-        TournamentSettings s = t.settings;
-        MutableComponent limit = s.maxParticipants == 0 ? tr("limit.unlimited") : Component.literal(String.valueOf(s.maxParticipants));
-        MutableComponent join = tr("button.join").withStyle(style -> style.withColor(ChatFormatting.GREEN).withBold(true)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/duel tournament join"))
-                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, tr("button.join.hover"))));
-        return tr("announce.open", t.displayName(), "Bo" + s.bestOf, limit)
-                .withStyle(ChatFormatting.GOLD).append(" ").append(join);
+    /** [Join] for this tournament (runs {@code /duel tournament join <id>}). */
+    public static MutableComponent joinButton(Tournament t) {
+        return tr("button.join").withStyle(style -> style.withColor(ChatFormatting.GREEN).withBold(true)
+                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/duel tournament join " + t.id))
+                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, tr("button.join.hover.named", t.displayName()))));
     }
 
-    public static Result close(MinecraftServer srv) {
-        Tournament t = active();
-        if (t == null) return Result.fail(tr("error.none"));
+    /** "Saturday Cup r1s1": which match, in broadcasts (series ids repeat in every tournament). */
+    static String matchLabel(Tournament t, Series s) {
+        return t.displayName() + " " + s.id;
+    }
+
+    public static Result close(MinecraftServer srv, @Nullable Tournament t) {
+        if (t == null || t.state.isOver()) return Result.fail(tr("error.none"));
         if (t.state != Tournament.State.REGISTRATION) return Result.fail(tr("error.not_registration"));
         if (t.entrants.size() < 2) return Result.fail(tr("error.too_few", t.entrants.size()));
         if (t.settings.minPlayers > 0 && t.entrants.size() < t.settings.minPlayers) {
@@ -305,17 +354,16 @@ public final class TournamentManager {
         save(t);
         srv.getPlayerList().broadcastSystemMessage(
                 tr("announce.closed", t.displayName(), t.entrants.size(), t.bracket.size).withStyle(ChatFormatting.GOLD)
-                        .append(" ").append(bracketButton()), false);
+                        .append(" ").append(bracketButton(t)), false);
         announceReady(srv, t);
         checkFinished(srv, t);
         return Result.ok(tr("seeded", t.bracket.size, t.bracket.roundCount()));
     }
 
-    public static Result cancel(MinecraftServer srv) {
-        Tournament t = active();
-        if (t == null) return Result.fail(tr("error.none"));
+    public static Result cancel(MinecraftServer srv, @Nullable Tournament t) {
+        if (t == null || t.state.isOver()) return Result.fail(tr("error.none"));
         if (t.bracket != null) {
-            for (List<Series> round : t.bracket.rounds) {
+            for (List<Series> round : t.bracket.roundsWithThird()) {
                 for (Series s : round) {
                     if (!s.isCompleted()) stopSeries(srv, t, s);
                 }
@@ -329,8 +377,9 @@ public final class TournamentManager {
     }
 
     /** Staff: decide a pairing for side A or B (a completed one is reopened first, if the bracket allows it). */
-    public static Result award(MinecraftServer srv, @Nullable ServerPlayer admin, String seriesId, int side, String reason) {
-        Tournament t = running();
+    public static Result award(MinecraftServer srv, @Nullable ServerPlayer admin, @Nullable Tournament target, String seriesId,
+                               int side, String reason) {
+        Tournament t = running(target);
         if (t == null) return Result.fail(tr("error.not_running"));
         Series s = t.bracket.find(seriesId);
         if (s == null) return Result.fail(tr("error.no_series", seriesId));
@@ -349,8 +398,8 @@ public final class TournamentManager {
     }
 
     /** Staff: put a pairing back to PENDING (only while its winner hasn't started the next one). */
-    public static Result restart(@Nullable ServerPlayer admin, String seriesId, String reason) {
-        Tournament t = running();
+    public static Result restart(@Nullable ServerPlayer admin, @Nullable Tournament target, String seriesId, String reason) {
+        Tournament t = running(target);
         if (t == null) return Result.fail(tr("error.not_running"));
         Series s = t.bracket.find(seriesId);
         if (s == null) return Result.fail(tr("error.no_series", seriesId));
@@ -363,8 +412,9 @@ public final class TournamentManager {
     }
 
     /** Staff: disqualify a player (they lose their current pairing). */
-    public static Result disqualify(MinecraftServer srv, @Nullable ServerPlayer admin, UUID player, String reason) {
-        Tournament t = running();
+    public static Result disqualify(MinecraftServer srv, @Nullable ServerPlayer admin, @Nullable Tournament target, UUID player,
+                                    String reason) {
+        Tournament t = running(target);
         if (t == null) return Result.fail(tr("error.not_running"));
         Series current = t.bracket.current(player);
         if (current != null) stopSeries(srv, t, current);
@@ -379,8 +429,7 @@ public final class TournamentManager {
     }
 
     @Nullable
-    private static Tournament running() {
-        Tournament t = active();
+    private static Tournament running(@Nullable Tournament t) {
         return t != null && t.bracket != null
                 && (t.state == Tournament.State.RUNNING || t.state == Tournament.State.PAUSED) ? t : null;
     }
@@ -400,8 +449,9 @@ public final class TournamentManager {
     // ---- series in the arena ----
 
     /** Staff: start a series (the ready check). {@code force} skips the problems that can be overridden (audited). */
-    public static Result start(MinecraftServer srv, @Nullable ServerPlayer admin, String seriesId, boolean force, String reason) {
-        Tournament t = running();
+    public static Result start(MinecraftServer srv, @Nullable ServerPlayer admin, @Nullable Tournament target, String seriesId,
+                               boolean force, String reason) {
+        Tournament t = running(target);
         if (t == null) return Result.fail(tr("error.not_running"));
         Series s = t.bracket.find(seriesId);
         if (s == null) return Result.fail(tr("error.no_series", seriesId));
@@ -431,8 +481,9 @@ public final class TournamentManager {
      * advances) or with a player (by name, online, not in the bracket any more). Pairings that would have fed that
      * side are voided and stopped.
      */
-    public static Result fillSlot(MinecraftServer srv, @Nullable ServerPlayer admin, String seriesId, @Nullable String playerName) {
-        Tournament t = running();
+    public static Result fillSlot(MinecraftServer srv, @Nullable ServerPlayer admin, @Nullable Tournament tournament, String seriesId,
+                                  @Nullable String playerName) {
+        Tournament t = running(tournament);
         if (t == null) return Result.fail(tr("error.not_running"));
         Series s = t.bracket.find(seriesId);
         if (s == null) return Result.fail(tr("error.no_series", seriesId));
@@ -446,6 +497,8 @@ public final class TournamentManager {
             if (t.bracket.current(player) != null || DuelManager.isInDuel(target)) {
                 return Result.fail(tr("error.player_competing", playerName));
             }
+            Tournament other = EntryRule.blocking(TOURNAMENTS.values(), player, t);
+            if (other != null) return Result.fail(tr("error.player_in_other", playerName, other.displayName()));
             if (!t.isEntered(player)) {
                 t.entrants.add(new Tournament.Entrant(player, target.getGameProfile().getName(), System.currentTimeMillis()));
             }
@@ -505,7 +558,7 @@ public final class TournamentManager {
 
     /** The series' duel ended, after the players were restored. {@code cancelled}: no result, back to PENDING. */
     public static void onSeriesEnd(MinecraftServer srv, TournamentRound run, boolean cancelled) {
-        BracketSync.onSeriesOver(run.seriesId);
+        BracketSync.onSeriesOver(SeriesKey.of(run.tournamentId, run.seriesId));
         Tournament t = TOURNAMENTS.get(run.tournamentId);
         Series s = t == null || t.bracket == null ? null : t.bracket.find(run.seriesId);
         if (s == null) return;
@@ -532,7 +585,7 @@ public final class TournamentManager {
         }
         save(t);
         announceResult(srv, t, s);
-        srv.getPlayerList().broadcastSystemMessage(bracketButton(), false);
+        srv.getPlayerList().broadcastSystemMessage(bracketButton(t), false);
         announceReady(srv, t);
         checkFinished(srv, t);
         SeriesRunner.onSeriesFinished(srv, t, s);
@@ -540,7 +593,7 @@ public final class TournamentManager {
 
     /** Stops whatever a series is doing (ready check or fight), without a result. */
     private static void stopSeries(MinecraftServer srv, Tournament t, Series s) {
-        SeriesRunner.dropCheck(srv, s);
+        SeriesRunner.dropCheck(srv, t, s);
         if (s.status == Series.Status.CONFIRMING) {
             s.status = Series.Status.PENDING;
         }
@@ -551,10 +604,13 @@ public final class TournamentManager {
 
     // ---- players ----
 
-    public static Result join(ServerPlayer player) {
-        Tournament t = active();
-        if (t == null || t.state != Tournament.State.REGISTRATION) return Result.fail(tr("error.no_registration"));
+    /** Signs the player up for {@code t}; refused while they are still in another tournament ({@link EntryRule}). */
+    public static Result join(ServerPlayer player, @Nullable Tournament t) {
+        if (t == null || t.state.isOver()) return Result.fail(tr("error.no_registration"));
+        if (t.state != Tournament.State.REGISTRATION) return Result.fail(tr("error.not_taking", t.displayName()));
         if (t.isEntered(player.getUUID())) return Result.fail(tr("error.already_in"));
+        Tournament other = EntryRule.blocking(TOURNAMENTS.values(), player.getUUID(), t);
+        if (other != null) return Result.fail(tr("error.in_other", other.displayName()));
         int max = t.settings.maxParticipants;
         if (max != 0 && t.entrants.size() >= max) return Result.fail(tr("error.full", max));
         t.entrants.add(new Tournament.Entrant(player.getUUID(), player.getGameProfile().getName(), System.currentTimeMillis()));
@@ -562,10 +618,14 @@ public final class TournamentManager {
         return Result.ok(tr("joined", t.displayName(), t.entrants.size()));
     }
 
+    /** Leaves the player's own tournament. */
     public static Result leave(MinecraftServer srv, ServerPlayer player) {
-        Tournament t = active();
+        return leave(srv, player, of(player.getUUID()));
+    }
+
+    public static Result leave(MinecraftServer srv, ServerPlayer player, @Nullable Tournament t) {
         UUID id = player.getUUID();
-        if (t == null || !t.isEntered(id) || t.withdrawn.contains(id)) return Result.fail(tr("error.not_entered"));
+        if (t == null || t.state.isOver() || !t.isEntered(id) || t.withdrawn.contains(id)) return Result.fail(tr("error.not_entered"));
         if (t.state == Tournament.State.REGISTRATION || t.state == Tournament.State.DRAFT) {
             t.entrants.removeIf(e -> e.id.equals(id));
             save(t);
@@ -590,8 +650,8 @@ public final class TournamentManager {
     private static void announceResult(MinecraftServer srv, Tournament t, Series s) {
         if (!s.isCompleted() || s.reason.equals("bye")) return;
         Component line = s.winner == Series.NOBODY
-                ? tr("announce.double_out", s.id, t.nameOf(s.a), t.nameOf(s.b))
-                : tr("announce.result." + (s.reason.isEmpty() ? "win" : s.reason), s.id,
+                ? tr("announce.double_out", matchLabel(t, s), t.nameOf(s.a), t.nameOf(s.b))
+                : tr("announce.result." + (s.reason.isEmpty() ? "win" : s.reason), matchLabel(t, s),
                         t.nameOf(s.winnerPlayer()), t.nameOf(s.player(Series.other(s.winner))), s.scoreA, s.scoreB);
         srv.getPlayerList().broadcastSystemMessage(line.copy().withStyle(ChatFormatting.YELLOW), false);
     }
@@ -610,19 +670,91 @@ public final class TournamentManager {
     }
 
     private static void checkFinished(MinecraftServer srv, Tournament t) {
-        if (t.bracket == null || !t.bracket.isFinished() || t.state.isOver()) return;
+        if (t.bracket == null || t.state.isOver()) return;
+        Placings.Third third = Placings.third(t.bracket, t.withdrawn, t.settings.thirdPlace);
+        // Rounds were tied (or the setting says always): the two semifinal losers play for 3rd.
+        if (third.ready() && third.needsMatch() && t.bracket.third == null) {
+            Series m = t.bracket.openThird(third.matchA(), third.matchB());
+            save(t);
+            Placings.Record ra = Placings.record(t.bracket, m.a);
+            Placings.Record rb = Placings.record(t.bracket, m.b);
+            srv.getPlayerList().broadcastSystemMessage(tr("announce.third_match", t.displayName(), t.nameOf(m.a),
+                    ra.toString(), t.nameOf(m.b), rb.toString()).withStyle(ChatFormatting.GOLD).append(" ").append(bracketButton(t)), false);
+            announceReady(srv, t);
+        } else if (third.ready() && !third.needsMatch() && t.bracket.third != null && !t.bracket.third.isStarted()
+                && !t.bracket.third.isCompleted() && !"match".equals(third.how())) {
+            t.bracket.third = null;
+            save(t);
+        }
+        if (!t.bracket.isFinished() || !third.ready() || third.needsMatch()) return;
         t.state = Tournament.State.FINISHED;
         t.finishedAt = System.currentTimeMillis();
         t.champion = t.bracket.champion();
+        t.second = Placings.second(t.bracket, t.withdrawn);
+        t.third = third.third();
+        t.fourth = third.fourth();
+        t.thirdShared = third.shared();
+        t.thirdHow = third.how();
         save(t);
-        if (t.champion == null) {
-            srv.getPlayerList().broadcastSystemMessage(tr("announce.no_champion", t.displayName()).withStyle(ChatFormatting.GOLD), false);
-            return;
+        for (Component line : results(t)) {
+            srv.getPlayerList().broadcastSystemMessage(line, false);
         }
-        srv.getPlayerList().broadcastSystemMessage(
-                tr("announce.champion", t.nameOf(t.champion), t.displayName()).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD), false);
-        ServerPlayer champion = srv.getPlayerList().getPlayer(t.champion);
-        if (champion != null) giveReward(srv, t, champion);
+        srv.getPlayerList().broadcastSystemMessage(bracketButton(t), false);
+        auditPlaces(srv, t);
+        for (UUID id : places(t)) {
+            ServerPlayer p = srv.getPlayerList().getPlayer(id);
+            if (p != null) giveRewards(srv, t, p);
+        }
+    }
+
+    /** The players with a place (champion, 2nd, 3rd, 4th), without nulls. */
+    private static List<UUID> places(Tournament t) {
+        List<UUID> out = new ArrayList<>();
+        for (UUID id : new UUID[]{t.champion, t.second, t.third, t.fourth}) {
+            if (id != null && !out.contains(id)) out.add(id);
+        }
+        return out;
+    }
+
+    /** 1 for the champion, 2–4, or 0. A shared 3rd counts as 3 for both. */
+    static int placeOf(Tournament t, UUID id) {
+        if (id.equals(t.champion)) return 1;
+        if (id.equals(t.second)) return 2;
+        if (id.equals(t.third)) return 3;
+        if (id.equals(t.fourth)) return t.thirdShared ? 3 : 4;
+        return 0;
+    }
+
+    /** The finish announcement: a title line, then places 1–4 with their round records. */
+    public static List<Component> results(Tournament t) {
+        List<Component> lines = new ArrayList<>();
+        if (t.champion == null) {
+            lines.add(tr("announce.no_champion", t.displayName()).withStyle(ChatFormatting.GOLD));
+        } else {
+            lines.add(tr("announce.champion", t.nameOf(t.champion), t.displayName()).withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
+        }
+        UUID[] who = {t.champion, t.second, t.third, t.fourth};
+        for (int i = 0; i < who.length; i++) {
+            if (who[i] == null) continue;
+            int place = i == 3 && t.thirdShared ? 3 : i + 1;
+            Placings.Record r = t.bracket == null ? new Placings.Record(0, 0) : Placings.record(t.bracket, who[i]);
+            MutableComponent line = tr("results.place." + place, t.nameOf(who[i]), r.toString());
+            if (place == 3 && !t.thirdHow.isEmpty()) line.append(" ").append(tr("results.how." + t.thirdHow));
+            lines.add(line.withStyle(place == 1 ? ChatFormatting.YELLOW : ChatFormatting.GRAY));
+        }
+        return lines;
+    }
+
+    private static void auditPlaces(MinecraftServer srv, Tournament t) {
+        StringBuilder sb = new StringBuilder();
+        UUID[] who = {t.champion, t.second, t.third, t.fourth};
+        for (int i = 0; i < who.length; i++) {
+            if (who[i] == null) continue;
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(i == 3 && t.thirdShared ? 3 : i + 1).append(": ").append(t.nameOf(who[i]));
+        }
+        EdenBridge.staffAudit(srv, null, "tournament.result", t.champion, t.id + " finished; " + sb
+                + (t.thirdHow.isEmpty() ? "" : " (3rd by " + t.thirdHow + ")"));
     }
 
     private static void onJoin(ServerPlayer player) {
@@ -630,8 +762,8 @@ public final class TournamentManager {
         if (srv == null) return;
         SeriesRunner.onJoin(player);
         for (Tournament t : TOURNAMENTS.values()) {
-            if (t.state == Tournament.State.FINISHED && player.getUUID().equals(t.champion) && !t.rewardGiven) {
-                giveReward(srv, t, player);
+            if (t.state == Tournament.State.FINISHED && placeOf(t, player.getUUID()) > 0) {
+                giveRewards(srv, t, player);
             }
             if (t.notifyCancelled.remove(player.getUUID())) {
                 player.sendSystemMessage(tr("auto.cancelled_login", t.displayName())
@@ -639,39 +771,55 @@ public final class TournamentManager {
                 save(t);
             }
         }
-        Tournament t = active();
-        if (t != null && t.bracket != null) {
+        for (Tournament t : open()) {
+            if (t.bracket == null || t.withdrawn.contains(player.getUUID())) continue;
             Series s = t.bracket.current(player.getUUID());
             if (s != null && s.status == Series.Status.PENDING) {
                 player.sendSystemMessage(tr("next_match", s.id, t.nameOf(s.player(Series.other(s.sideOf(player.getUUID()))))).withStyle(ChatFormatting.AQUA));
             }
         }
+        // Registration notices come a few seconds later, not from inside the join event.
+        TournamentNotices.queueLogin(player);
     }
 
-    private static void giveReward(MinecraftServer srv, Tournament t, ServerPlayer champion) {
-        String command = t.settings.rewardCommand;
-        if (command == null || command.isBlank()) {
+    /** The player's place reward ({@code rewardCommand}, {@code rewardCommand2..4}), once. Offline: at their next login. */
+    private static void giveRewards(MinecraftServer srv, Tournament t, ServerPlayer player) {
+        UUID id = player.getUUID();
+        int place = placeOf(t, id);
+        if (place == 0) return;
+        if (place == 1 ? t.rewardGiven : t.rewarded.contains(id)) return;
+        String command = switch (place) {
+            case 1 -> t.settings.rewardCommand;
+            case 2 -> t.settings.rewardCommand2;
+            case 3 -> t.settings.rewardCommand3;
+            default -> t.settings.rewardCommand4;
+        };
+        if (command != null && !command.isBlank()) {
+            String line = command.replace("{player}", player.getGameProfile().getName());
+            if (line.startsWith("/")) line = line.substring(1);
+            try {
+                srv.getCommands().performPrefixedCommand(srv.createCommandSourceStack().withSuppressedOutput(), line);
+                DuelsLdMod.LOGGER.info("[Duels] Tournament {} place {} reward for {}: /{}", t.id, place,
+                        player.getGameProfile().getName(), line);
+            } catch (RuntimeException e) {
+                DuelsLdMod.LOGGER.error("[Duels] Tournament {} reward command failed: /{}", t.id, line, e);
+            }
+        }
+        if (place == 1) {
             t.rewardGiven = true;
-            save(t);
-            return;
+        } else {
+            t.rewarded.add(id);
         }
-        String line = command.replace("{player}", champion.getGameProfile().getName());
-        if (line.startsWith("/")) line = line.substring(1);
-        try {
-            srv.getCommands().performPrefixedCommand(srv.createCommandSourceStack().withSuppressedOutput(), line);
-            DuelsLdMod.LOGGER.info("[Duels] Tournament {} reward for {}: /{}", t.id, champion.getGameProfile().getName(), line);
-        } catch (RuntimeException e) {
-            DuelsLdMod.LOGGER.error("[Duels] Tournament {} reward command failed: /{}", t.id, line, e);
-        }
-        t.rewardGiven = true;
         save(t);
     }
 
     // ---- chat view of the bracket (the screen comes in T6) ----
 
-    public static Component bracketButton() {
+    /** [Bracket] for this tournament (runs {@code /duel tournament bracket <id>}). */
+    public static Component bracketButton(Tournament t) {
         return tr("button.bracket").withStyle(style -> style.withColor(ChatFormatting.AQUA)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/duel tournament bracket")));
+                .withClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/duel tournament bracket " + t.id))
+                .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, Component.literal(t.displayName()))));
     }
 
     public static List<Component> describe(Tournament t) {

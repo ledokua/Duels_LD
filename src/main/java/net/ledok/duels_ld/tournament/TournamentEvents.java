@@ -12,8 +12,8 @@ import java.util.Locale;
 import java.util.UUID;
 
 /**
- * Tournament cards for Eden's hub (Activities' Events block and Home's "needs attention" row, Eden 1.3.163+): the open
- * or running tournament, and the next scheduled ones before their registration opens.
+ * Tournament cards for Eden's hub (Activities' Events block and Home's "needs attention" row, Eden 1.3.163+): one per
+ * open or running tournament, and the next scheduled ones before their registration opens.
  */
 final class TournamentEvents implements EdenBridge.EventSource {
     /** Scheduled tournaments are shown this long before registration opens. */
@@ -23,13 +23,15 @@ final class TournamentEvents implements EdenBridge.EventSource {
     @Override
     public List<EdenBridge.EventCard> events(ServerPlayer viewer) {
         List<EdenBridge.EventCard> out = new ArrayList<>();
-        Tournament t = TournamentManager.active();
-        if (t != null && t.state != Tournament.State.DRAFT) out.add(card(t, viewer));
+        List<Tournament> open = TournamentManager.open();
+        for (Tournament t : open) {
+            if (t.state != Tournament.State.DRAFT) out.add(card(t, viewer));
+        }
         long now = System.currentTimeMillis();
         for (TournamentSchedule.Occurrence o : TournamentSchedule.upcoming(now)) {
             if (out.size() >= 6) break;
             if (now >= o.opensAt() || o.opensAt() - now > SHOW_AHEAD_MS) continue;
-            if (t != null && o.entry().id().equals(t.scheduleId) && t.scheduledFor == o.startsAt()) continue;
+            if (open.stream().anyMatch(t -> o.entry().id().equals(t.scheduleId) && t.scheduledFor == o.startsAt())) continue;
             out.add(upcoming(o));
         }
         return out;
@@ -48,6 +50,8 @@ final class TournamentEvents implements EdenBridge.EventSource {
     private static EdenBridge.EventCard card(Tournament t, ServerPlayer viewer) {
         UUID id = viewer.getUUID();
         boolean entered = t.isEntered(id) && !t.withdrawn.contains(id);
+        // In another tournament: no Register here (LeDok's one-at-a-time rule).
+        Tournament other = entered ? null : TournamentManager.of(id);
         int registered = 0;
         for (Tournament.Entrant e : t.entrants) {
             if (!t.withdrawn.contains(e.id)) registered++;
@@ -61,6 +65,8 @@ final class TournamentEvents implements EdenBridge.EventSource {
             status = tr("event.status.registration");
             if (entered) {
                 actions.add(new EdenBridge.EventAction("leave", tr("event.action.leave"), tr("event.action.leave.hint")));
+            } else if (other != null) {
+                status.append(" · ").append(tr("event.status.in_other", other.displayName()));
             } else {
                 actions.add(new EdenBridge.EventAction("register", tr("event.action.register"), null));
                 home = tr("event.home.registration", t.displayName());
@@ -110,14 +116,14 @@ final class TournamentEvents implements EdenBridge.EventSource {
 
     @Override
     public void action(ServerPlayer player, String event, String action) {
-        Tournament t = TournamentManager.active();
-        if (t == null || !t.id.equals(event)) {
+        Tournament t = TournamentManager.get(event);
+        if (t == null || t.state.isOver()) {
             player.sendSystemMessage(tr("error.none").withStyle(ChatFormatting.RED));
             return;
         }
         TournamentManager.Result result = switch (action) {
-            case "register" -> TournamentManager.join(player);
-            case "leave" -> TournamentManager.leave(player.server, player);
+            case "register" -> TournamentManager.join(player, t);
+            case "leave" -> TournamentManager.leave(player.server, player, t);
             case "accept" -> TournamentManager.ready(player, true);
             case "decline" -> TournamentManager.ready(player, false);
             case "bracket" -> {

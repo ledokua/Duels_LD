@@ -26,12 +26,14 @@ import net.ledok.vectorlib.client.canvas.layout.Justify;
 import net.ledok.vectorlib.client.canvas.layout.Resizable;
 import net.ledok.vectorlib.client.canvas.layout.Sizing;
 import net.ledok.vectorlib.client.canvas.widget.Button;
+import net.ledok.vectorlib.client.canvas.widget.Dropdown;
 import net.ledok.vectorlib.client.canvas.widget.Label;
 import net.ledok.vectorlib.client.canvas.widget.Modal;
 import net.ledok.vectorlib.client.canvas.widget.TextField;
 import net.minecraft.ChatFormatting;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -74,6 +76,12 @@ public class BracketScreen extends DuelsScreen {
     private static final int LINE = 0xFF9A9A9A;
     private static final int CAPTION = 0xFF7D7D7D;
     private static final int ROUND_HEAD = 0xFFBBBBBB;
+    private static final int RECORD = 0xFF6E6E6E;
+    private static final int RESULTS_BG = 0xEE1A1A1A;
+    private static final int GOLD = 0xFFF2C14E;
+    private static final int SILVER = 0xFFC4CAD2;
+    private static final int BRONZE = 0xFFCD8B52;
+    private static final int FOURTH = 0xFF8A8A8A;
 
     // Dialog palette.
     private static final int DIALOG_BG = 0xFF1B1B1B;
@@ -98,6 +106,11 @@ public class BracketScreen extends DuelsScreen {
     private static final float COL_W = BOX_W + GAP;
     private static final float TOP = 22;
     private static final float MARGIN = 16;
+    /** From the final's bottom to the 3rd-place box: room for its label and caption. */
+    private static final float THIRD_GAP = 34;
+    private static final float RECORD_SCALE = 0.65f;
+    /** The results panel's distance from the board's top-right corner. */
+    private static final float RESULTS_INSET = 6;
     private static final float MIN_ZOOM = 0.5f;
     private static final float MAX_ZOOM = 2f;
     private static final String VIEW_ANIM = "duels_ld:bracket_view";
@@ -124,6 +137,9 @@ public class BracketScreen extends DuelsScreen {
     @Nullable private String hovered;
     @Nullable private String mine;
     @Nullable private Label zoomLabel;
+    /** The results panel (screen space, top-right of the board); null before the finish. */
+    @Nullable private CanvasGroup results;
+    private float resultsW, resultsH;
 
     // The open warning dialogs.
     @Nullable private Modal warningOne;
@@ -174,14 +190,20 @@ public class BracketScreen extends DuelsScreen {
     }
 
     private static void sendView(boolean subscribe) {
+        sendView(subscribe, "");
+    }
+
+    /** {@code tournament}: watch that one instead ("" = the one the server already shows). */
+    private static void sendView(boolean subscribe, String tournament) {
         if (Minecraft.getInstance().getConnection() != null && ClientPlayNetworking.canSend(BracketViewPayload.TYPE)) {
-            ClientPlayNetworking.send(new BracketViewPayload(subscribe));
+            ClientPlayNetworking.send(new BracketViewPayload(subscribe, tournament));
         }
     }
 
-    private static void sendAction(String action, String series, int side, String arg) {
+    /** A staff action on the tournament shown. */
+    private void sendAction(String action, String series, int side, String arg) {
         if (Minecraft.getInstance().getConnection() != null && ClientPlayNetworking.canSend(BracketActionPayload.TYPE)) {
-            ClientPlayNetworking.send(new BracketActionPayload(action, series, side, arg));
+            ClientPlayNetworking.send(new BracketActionPayload(action, series, side, arg, view.tournamentId));
         }
     }
 
@@ -199,6 +221,10 @@ public class BracketScreen extends DuelsScreen {
                 view.state.toLowerCase(Locale.ROOT))), T.ink));
         info.item(text(subtitle(), T.inkMid));
         Flex header = header(info);
+        Dropdown<String> switcher = switcher();
+        if (switcher != null) {
+            header.item(switcher);
+        }
         Button myMatch = button(Component.translatable("duels_ld.tournament.screen.my_match"), 18, T.accentDark, T.accent, T.accent,
             this::centerOnMine);
         myMatch.enabled(mine != null);
@@ -236,6 +262,46 @@ public class BracketScreen extends DuelsScreen {
         zoomLabel = Label.of(40, zoomText()).color(T.inkDim).align(TextNode.Align.RIGHT);
         footer.item(zoomLabel);
         shell.item(footer);
+    }
+
+    /** With two or more open tournaments: picks the one shown (the server then sends it). Null otherwise. */
+    @Nullable
+    private Dropdown<String> switcher() {
+        if (view.tournaments.size() < 2) {
+            return null;
+        }
+        Map<String, BracketView.Choice> byId = new LinkedHashMap<>();
+        for (BracketView.Choice c : view.tournaments) {
+            byId.put(c.id, c);
+        }
+        if (!byId.containsKey(view.tournamentId)) {
+            return null;
+        }
+        Font font = Minecraft.getInstance().font;
+        float w = 40;
+        for (BracketView.Choice c : byId.values()) {
+            w = Math.max(w, font.width(choiceLabel(c)) + 18);
+        }
+        w = Math.min(w, 150);
+        Dropdown<String> d = new Dropdown<>(w, new ArrayList<>(byId.keySet()), view.tournamentId,
+            id -> choiceLabel(byId.get(id)), id -> {
+                if (!id.equals(view.tournamentId)) {
+                    sendView(true, id);
+                }
+            });
+        d.size(w, 18);
+        d.sizing(Sizing.fixed(w), Sizing.fixed(18));
+        d.tooltip(Component.translatable("duels_ld.tournament.screen.switch"));
+        return d;
+    }
+
+    private static Component choiceLabel(@Nullable BracketView.Choice c) {
+        if (c == null) {
+            return Component.empty();
+        }
+        return Component.literal(c.name.isEmpty() ? c.id : c.name).append(Component.literal(" · ").withStyle(ChatFormatting.DARK_GRAY))
+            .append(Component.translatableWithFallback("duels_ld.tournament.state." + c.state.toLowerCase(Locale.ROOT),
+                c.state.toLowerCase(Locale.ROOT)));
     }
 
     private Component subtitle() {
@@ -313,6 +379,14 @@ public class BracketScreen extends DuelsScreen {
             }
             centers.add(cy);
         }
+        // The 3rd-place match: its own box under the final, in the final's column.
+        BracketView.Match third = view.thirdPlace;
+        if (third != null && !rounds.isEmpty()) {
+            int last = rounds.size() - 1;
+            Rect fin = rounds.get(last).isEmpty() ? null : boxes.get(rounds.get(last).get(0).id);
+            float y = fin != null ? fin.bottom() + THIRD_GAP : TOP + THIRD_GAP;
+            boxes.put(third.id, new Rect(columnX(last), y, BOX_W, BOX_H));
+        }
         float bottom = TOP + PITCH;
         for (Rect rect : boxes.values()) {
             bottom = Math.max(bottom, rect.bottom() + PITCH / 2 - BOX_H / 2);
@@ -360,6 +434,13 @@ public class BracketScreen extends DuelsScreen {
                     world.add(matchNode(m, rect));
                 }
             }
+        }
+        BracketView.Match third = view.thirdPlace;
+        Rect thirdRect = third == null ? null : boxes.get(third.id);
+        if (thirdRect != null) {
+            world.add(TextNode.of(Component.translatable("duels_ld.tournament.screen.third_place")).color(ROUND_HEAD).shadow(false)
+                .align(TextNode.Align.CENTER).at(thirdRect.centerX(), thirdRect.y() - CAPTION_H - 10));
+            world.add(matchNode(third, thirdRect));
         }
     }
 
@@ -421,6 +502,13 @@ public class BracketScreen extends DuelsScreen {
         if (won) {
             group.add(Icons.check(8, CHECK).at(nameRight - 8, rowY + 2.5f));
             nameRight -= 10;
+        }
+        if (filled && !s.record.isEmpty()) {
+            // Rounds won–lost over the tournament: tiny and dim, left of the score.
+            float recordW = Minecraft.getInstance().font.width(s.record) * RECORD_SCALE;
+            group.add(TextNode.of(s.record).color(RECORD).shadow(false).scale(RECORD_SCALE)
+                .align(TextNode.Align.RIGHT).at(nameRight, rowY + 4));
+            nameRight -= recordW + 3;
         }
         Component name;
         int color;
@@ -496,7 +584,13 @@ public class BracketScreen extends DuelsScreen {
 
     private List<Component> matchTooltip(BracketView.Match m) {
         List<Component> lines = new ArrayList<>();
-        lines.add(Component.translatable("duels_ld.tournament.screen.menu.title", m.id, roundName(m.round)));
+        lines.add(Component.translatable("duels_ld.tournament.screen.menu.title", m.id, matchName(m)));
+        for (BracketView.Side s : List.of(m.a, m.b)) {
+            if (playable(s) && !s.record.isEmpty()) {
+                lines.add(Component.translatable("duels_ld.tournament.screen.tip.record", s.name, s.record)
+                    .withStyle(ChatFormatting.GRAY));
+            }
+        }
         if (!m.arena.isEmpty()) {
             lines.add(Component.translatable("duels_ld.tournament.screen.tip.arena", m.arena).withStyle(ChatFormatting.GRAY));
         }
@@ -548,36 +642,132 @@ public class BracketScreen extends DuelsScreen {
         return null;
     }
 
+    /** Every match in play order: round by round, then the 3rd-place match. */
+    private List<BracketView.Match> allMatches() {
+        List<BracketView.Match> all = new ArrayList<>();
+        for (List<BracketView.Match> round : view.rounds) {
+            all.addAll(round);
+        }
+        if (view.thirdPlace != null) {
+            all.add(view.thirdPlace);
+        }
+        return all;
+    }
+
+    private boolean isThird(BracketView.Match m) {
+        return view.thirdPlace != null && view.thirdPlace.id.equals(m.id);
+    }
+
+    /** The round's name, or "3rd place" for the 3rd-place match. */
+    private Component matchName(BracketView.Match m) {
+        return isThird(m) ? Component.translatable("duels_ld.tournament.screen.third_place") : roundName(m.round);
+    }
+
     @Nullable
     private BracketView.Match match(String id) {
-        for (List<BracketView.Match> round : view.rounds) {
-            for (BracketView.Match m : round) {
-                if (m.id.equals(id)) {
-                    return m;
-                }
+        for (BracketView.Match m : allMatches()) {
+            if (m.id.equals(id)) {
+                return m;
             }
         }
         return null;
     }
 
-    /** The viewer's current match: the earliest one not completed, else their last one. */
+    /** The viewer's current match: the earliest one not completed (3rd place after all rounds), else their last one. */
     @Nullable
     private String myMatchId() {
         if (view.viewer.isEmpty()) {
             return null;
         }
         String last = null;
-        for (List<BracketView.Match> round : view.rounds) {
-            for (BracketView.Match m : round) {
-                if (view.viewer.equals(m.a.uuid) || view.viewer.equals(m.b.uuid)) {
-                    if (!"COMPLETED".equals(m.status)) {
-                        return m.id;
-                    }
-                    last = m.id;
+        for (BracketView.Match m : allMatches()) {
+            if (view.viewer.equals(m.a.uuid) || view.viewer.equals(m.b.uuid)) {
+                if (!"COMPLETED".equals(m.status)) {
+                    return m.id;
                 }
+                last = m.id;
             }
         }
         return last;
+    }
+
+    // ── Results ─────────────────────────────────────────────────────────────
+
+    /** The finished tournament's places 1–4 and how 3rd was decided; null while there are no placings. */
+    @Nullable
+    private CanvasGroup buildResults() {
+        resultsW = 0;
+        resultsH = 0;
+        if (view.placings == null || view.placings.isEmpty()) {
+            return null;
+        }
+        Font font = Minecraft.getInstance().font;
+        float pad = 6, lineH = 10, noteScale = 0.7f;
+        Component title = Component.translatable("duels_ld.tournament.screen.results");
+        float placeW = 0, nameW = 0, recordW = 0;
+        for (BracketView.Placing p : view.placings) {
+            placeW = Math.max(placeW, font.width(placeLabel(p.place)));
+            nameW = Math.max(nameW, font.width(p.name));
+            recordW = Math.max(recordW, font.width(p.record));
+        }
+        nameW = Math.min(nameW, 110);
+        float inner = Math.max(font.width(title), placeW + 5 + nameW + (recordW > 0 ? 6 + recordW : 0));
+        Component note = thirdNote();
+        if (note != null) {
+            inner = Math.max(inner, Math.min(150, font.width(note) * noteScale));
+        }
+
+        CanvasGroup group = CanvasGroup.create();
+        RoundedBox bg = RoundedBox.of(1, 1).fill(RESULTS_BG).border(BOX_BORDER, 1).radius(3);
+        group.add(bg);
+        float y = pad;
+        group.add(TextNode.of(title).color(ROUND_HEAD).shadow(false).at(pad, y));
+        y += 12;
+        for (BracketView.Placing p : view.placings) {
+            int color = placeColor(p.place);
+            group.add(TextNode.of(placeLabel(p.place)).color(color).shadow(false).at(pad, y));
+            group.add(TextNode.of(Component.literal(p.name)).color(color).shadow(false)
+                .maxWidth((int) Math.max(10, nameW)).ellipsis(true).at(pad + placeW + 5, y));
+            if (!p.record.isEmpty()) {
+                group.add(TextNode.of(p.record).color(p.place >= 4 ? RECORD : CAPTION).shadow(false)
+                    .align(TextNode.Align.RIGHT).at(pad + inner, y));
+            }
+            y += lineH;
+        }
+        if (note != null) {
+            y += 2;
+            TextNode noteNode = TextNode.of(note).color(CAPTION).shadow(false).scale(noteScale)
+                .maxWidth((int) (inner / noteScale)).at(pad, y);
+            group.add(noteNode);
+            y += noteNode.height(font);
+        }
+        resultsW = inner + 2 * pad;
+        resultsH = y + pad - 2;
+        bg.size(resultsW, resultsH);
+        return group;
+    }
+
+    private static Component placeLabel(int place) {
+        return Component.translatableWithFallback("duels_ld.tournament.screen.place." + place, place + ".");
+    }
+
+    private static int placeColor(int place) {
+        return switch (place) {
+            case 1 -> GOLD;
+            case 2 -> SILVER;
+            case 3 -> BRONZE;
+            default -> FOURTH;
+        };
+    }
+
+    /** "3rd decided by rounds" and so on, from {@code thirdHow}; null when unknown. */
+    @Nullable
+    private Component thirdNote() {
+        String how = view.thirdHow == null ? "" : view.thirdHow;
+        return switch (how) {
+            case "rounds", "match", "walkover", "shared" -> Component.translatable("duels_ld.tournament.screen.results.how." + how);
+            default -> null;
+        };
     }
 
     // ── Pan and zoom ────────────────────────────────────────────────────────
@@ -587,9 +777,12 @@ public class BracketScreen extends DuelsScreen {
         if (viewportW <= 1 || viewportH <= 1) {
             return;
         }
-        float fit = Math.min((viewportW - 2 * MARGIN) / treeW, (viewportH - 2 * MARGIN) / treeH);
+        // Keep the results panel's strip free so it never covers the tree after a reset.
+        float reserve = results != null ? resultsW + RESULTS_INSET : 0;
+        float availW = Math.max(60, viewportW - 2 * MARGIN - reserve);
+        float fit = Math.min(availW / treeW, (viewportH - 2 * MARGIN) / treeH);
         float z = clamp(fit, MIN_ZOOM, 1f);
-        float x = treeW * z <= viewportW - 2 * MARGIN ? (viewportW - treeW * z) / 2 : MARGIN;
+        float x = treeW * z <= availW ? (viewportW - reserve - treeW * z) / 2 : MARGIN;
         float y = treeH * z <= viewportH - 2 * MARGIN ? (viewportH - treeH * z) / 2 : MARGIN;
         viewPlaced = true;
         moveTo(x, y, z, animate);
@@ -655,6 +848,10 @@ public class BracketScreen extends DuelsScreen {
         Viewport() {
             add(background);
             add(world);
+            results = buildResults();
+            if (results != null) {
+                add(results);
+            }
             if (view.rounds.isEmpty()) {
                 empty = add(TextNode.of(Component.translatable("duels_ld.tournament.screen.empty", view.entrants))
                     .color(DIALOG_DIM).shadow(false).align(TextNode.Align.CENTER));
@@ -697,9 +894,18 @@ public class BracketScreen extends DuelsScreen {
             if (empty != null) {
                 empty.at(w / 2, h / 2 - 4);
             }
+            if (results != null) {
+                results.at(w - resultsW - RESULTS_INSET, RESULTS_INSET);
+            }
             ctx.pushClip(new Rect(0, 0, w, h));
             super.draw(ctx);
             ctx.popClip();
+        }
+
+        /** Over the results panel: no box hover or click through it. */
+        private boolean overResults(float x, float y) {
+            return results != null && x >= w - resultsW - RESULTS_INSET && x <= w - RESULTS_INSET
+                && y >= RESULTS_INSET && y <= RESULTS_INSET + resultsH;
         }
 
         private float[] toWorld(float x, float y) {
@@ -734,7 +940,7 @@ public class BracketScreen extends DuelsScreen {
             boolean click = pressed && moved < 3 && button == 0 && x > -1e5f;
             pressed = false;
             panning = false;
-            if (click && view.staff) {
+            if (click && view.staff && !overResults(x, y)) {
                 float[] p = toWorld(x, y);
                 String id = matchAt(p[0], p[1]);
                 BracketView.Match m = id == null ? null : match(id);
@@ -746,6 +952,10 @@ public class BracketScreen extends DuelsScreen {
 
         @Override
         public boolean onMouseMove(float x, float y) {
+            if (overResults(x, y)) {
+                setHovered(null);
+                return false;
+            }
             float[] p = toWorld(x, y);
             setHovered(matchAt(p[0], p[1]));
             return false;
@@ -805,7 +1015,7 @@ public class BracketScreen extends DuelsScreen {
     private void openActions(BracketView.Match m) {
         float inner = 220;
         Flex box = dialog(inner + 20, DIALOG_BG, DIALOG_BORDER);
-        box.item(text(Component.translatable("duels_ld.tournament.screen.menu.title", m.id, roundName(m.round)), DIALOG_INK));
+        box.item(text(Component.translatable("duels_ld.tournament.screen.menu.title", m.id, matchName(m)), DIALOG_INK));
         box.item(WagerUi.wrapped(Component.translatable("duels_ld.tournament.screen.menu.vs", sideName(m.a), sideName(m.b))
             .append(Component.literal("  ·  ")).append(statusLabel(m)), DIALOG_DIM, inner));
         Modal[] modal = new Modal[1];

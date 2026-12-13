@@ -41,6 +41,8 @@ public final class TournamentStore {
                     Tournament t = GSON.fromJson(reader, Tournament.class);
                     if (t != null && t.id != null) {
                         if (t.settings == null) t.settings = new TournamentSettings();
+                        // Saves from before 1.13.0 have no reminder list.
+                        if (t.remindersSent == null) t.remindersSent = new ArrayList<>();
                         t.settings.normalize();
                         out.add(t);
                     }

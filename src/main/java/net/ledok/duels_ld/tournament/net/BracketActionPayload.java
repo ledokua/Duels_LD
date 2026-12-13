@@ -19,8 +19,10 @@ import net.minecraft.resources.ResourceLocation;
  *       confirmation.</li>
  *   <li>{@code pause}, {@code resume}: Auto-Mode ({@code series} unused).</li>
  * </ul>
+ * {@code tournament}: the tournament shown (1.13.0, trailing field; "" from older clients = the one they watch).
  */
-public record BracketActionPayload(String action, String series, int side, String arg) implements CustomPacketPayload {
+public record BracketActionPayload(String action, String series, int side, String arg, String tournament)
+        implements CustomPacketPayload {
     public static final Type<BracketActionPayload> TYPE =
         new Type<>(ResourceLocation.fromNamespaceAndPath(DuelsLdMod.MOD_ID, "bracket_action"));
 
@@ -30,8 +32,10 @@ public record BracketActionPayload(String action, String series, int side, Strin
             buf.writeUtf(p.series, 32);
             buf.writeVarInt(p.side);
             buf.writeUtf(p.arg, 256);
+            buf.writeUtf(p.tournament, 32);
         },
-        buf -> new BracketActionPayload(buf.readUtf(32), buf.readUtf(32), buf.readVarInt(), buf.readUtf(256)));
+        buf -> new BracketActionPayload(buf.readUtf(32), buf.readUtf(32), buf.readVarInt(), buf.readUtf(256),
+            buf.isReadable() ? buf.readUtf(32) : ""));
 
     @Override
     public Type<? extends CustomPacketPayload> type() {
