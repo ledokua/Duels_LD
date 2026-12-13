@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.12.0: hub event cards, damage multiplier, minimum players, scheduled tournaments (not tested in game)
+
+LeDok's requests, relayed by Eden_LD on 2026-12-13:
+- **Hub event cards** (Eden 1.3.163+, `EdenEventsApi`, source `duels_ld`):
+  - The open or running tournament is a card in Activities, with Register / Leave / Ready / Decline / Bracket. Its
+    status line shows the state, the viewer's match, Bo, level, the damage multiplier and own gear.
+  - Scheduled tournaments are shown up to 7 days before registration opens.
+  - Home cards: registration open (button Register), your match's ready check (Ready), and your match next in
+    Auto-Mode (Bracket).
+- **`damageMultiplier`** (1.0): all damage between the two fighters of a tournament match, including from their
+  projectiles and summons, is multiplied by it. It is shown on the card and in the admin panel.
+- **`minPlayers`** (0 = none): close refuses with fewer entrants.
+- **Scheduled tournaments** from `config/duels_ld/tournament_schedule.json`:
+  - Weekly day and time in a zone (Europe/Kyiv); registration opens `registrationHours` before; the entry carries its
+    own settings.
+  - At the start time the bracket is drawn if at least `minPlayers` registered players are online. Offline entrants
+    are left out of the draw.
+  - Too few: postponed 15 min once, then cancelled, and the registered players are told (offline ones at login).
+- Compiles against Eden 1.3.164. Every Eden feature is still optional.
+
 ## 1.11.0: tournaments (T1–T3, T5–T7), not tested in game yet
 
 ### Auto-Mode and the bracket screen (T5, T6)

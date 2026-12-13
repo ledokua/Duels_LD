@@ -110,6 +110,46 @@ refunds them. The stakes sit in a crash-safe duel bank, and every number is in
 8. `/duel reload` — reload the config from disk. *(op)*
 9. `/duel arena ...` — arena management *(op)*, see below.
 
+## Tournaments (1.11.0+)
+
+1v1 single elimination, Bo1/3/5, with rental kits, bans and blind picks (Eden 1.3.159+) or own gear (copies, Eden
+1.3.164+). Plan and rules: `docs/PLAN-tournament.md`.
+
+**Players:**
+- `/duel tournament join|leave`
+- `/duel tournament bracket` opens the bracket screen; `/duel tournament chat` shows the chat version.
+- `/duel tournament ready accept|decline`
+- With Eden 1.3.163+, the tournament is also a card in the hub's Activities tab (Register / Leave / Ready / Bracket).
+  Home shows a card while registration is open and when your match is ready.
+
+**Staff** (node `duels_ld.tournament.admin`, or op):
+- The Moderation window's **Tournaments** section (Eden 1.3.162+), or `/duel tournament admin`.
+- `/duel tournament create|settings|set <key> <value>|open|close|cancel|pause|resume`
+- `/duel tournament start <match> [force [reason]]`, `award <match> <a|b> [reason]`, `restart <match>`, `dq <player>`
+
+**Notable settings:**
+- `minPlayers`: a hand-run tournament can't be closed with fewer entrants.
+- `damageMultiplier`: all damage between the two fighters is multiplied by it (1 / 0.5 / 0.1). Eden's open-world PvP
+  factor doesn't apply in duels, so the two don't stack.
+
+**Scheduled tournaments** come from `config/duels_ld/tournament_schedule.json` (written disabled on first start;
+`/duel reload` re-reads it):
+
+```json
+{ "zone": "Europe/Kyiv",
+  "entries": [ { "id": "saturday", "enabled": true, "name": "Saturday Cup", "day": "SATURDAY", "time": "18:00",
+                 "registrationHours": 6,
+                 "settings": { "launchMode": "auto", "minPlayers": 8, "damageMultiplier": 0.5, "level": 25 } } ] }
+```
+
+- Registration opens `registrationHours` before the start.
+- At the start the bracket is drawn if at least `minPlayers` registered players are online. Offline entrants are left
+  out of the draw.
+- With too few online, the start is postponed once by 15 min. If there are still too few, the tournament is cancelled
+  and the registered players are told (the offline ones at their next login).
+- `settings` holds only what differs from `config/duels_ld/tournament.json`. Any `/duel tournament set` key works.
+- An occurrence is made only once, and only when no other tournament is open.
+
 ## Arena Commands *(op)*
 
 1. `/duel arena create <name>`
@@ -134,6 +174,9 @@ Persistence uses Minecraft's SavedData, stored under the world folder:
 4. `world/data/duels_ld/backups.dat` — pending player restores (HP/position/game mode).
 5. `world/data/duels_ld/rewards.dat` — daily reward tallies.
 6. `config/duels_ld/matchmaking_config.json` — config (JSON; `/duel reload` re-reads it).
+7. `world/data/duels_ld/tournaments/<id>.json` — one file per tournament (bracket, entrants, audit).
+8. `config/duels_ld/tournament.json` — default tournament settings; `config/duels_ld/tournament_schedule.json` — the
+   weekly schedule.
 
 The config is grouped into sections: match formats (`oneVOne`, `twoVTwo`), `rankedRental` (`enabled`, `level`, `pickSeconds`), `combatLog` (`enabled`, `casual`, `wager`), `rankedLevelSync` (`enabled`, `level`, `healthPerSkillPoint`), `buffStash` (`enabled`, `modes`, `keepEffects`), `battle` (countdown, reconnect grace, heal-at-start, in-battle game mode, item blacklist, post-match teleport guard), rating/matchmaking (`elo`, MMR range), scoring `weights`, and `rewards` (amounts, quality ramp, daily caps, anti-farm).
 

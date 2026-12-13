@@ -61,9 +61,9 @@ public final class TournamentAdminPanel {
 
     /** Settings sections, in order: section id, then its keys. Keys the server adds later go to "other". */
     private static final String[][] GROUPS = {
-        {"format", "maxParticipants", "bestOf"},
+        {"format", "maxParticipants", "minPlayers", "bestOf"},
         {"launch", "launchMode", "breakSeconds", "activeArenas", "arenas"},
-        {"progression", "progression", "includeSkillTree", "keepBuffs", "ownGear", "level", "hpMode"},
+        {"progression", "progression", "includeSkillTree", "keepBuffs", "ownGear", "level", "hpMode", "damageMultiplier"},
         {"bans", "bans", "bansPerPlayer", "banSeconds", "pickSeconds"},
         {"timers", "readySeconds", "countdownSeconds", "roundSeconds", "overtimeSeconds", "overtimeHealing", "maxReplays"},
         {"disconnects", "disconnect", "reconnectSeconds"},

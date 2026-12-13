@@ -66,4 +66,23 @@ class SettingsTest {
         assertTrue(SettingsEditor.values(s).containsKey("rewardCommand"));
         assertTrue(new TournamentSettings().copy().validate(6).isEmpty());
     }
+
+    @Test
+    void minPlayersAndDamageMultiplier() {
+        TournamentSettings s = new TournamentSettings();
+        s.minPlayers = 1;
+        assertTrue(s.validate(6).contains("min_players"));
+        s.minPlayers = 8;
+        s.maxParticipants = 4;
+        assertTrue(s.validate(6).contains("min_players"));
+        s.maxParticipants = 0;
+        assertFalse(s.validate(6).contains("min_players"));
+        s.damageMultiplier = 0;
+        assertTrue(s.validate(6).contains("damage_multiplier"));
+        assertNull(SettingsEditor.set(s, "damageMultiplier", "0.1"));
+        assertTrue(s.validate(6).isEmpty());
+        TournamentSettings c = s.copy();
+        assertEquals(8, c.minPlayers);
+        assertEquals(0.1, c.damageMultiplier);
+    }
 }

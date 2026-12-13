@@ -806,6 +806,27 @@ public class DuelManager {
         return false;
     }
 
+    /**
+     * Tournament damage multiplier for a hit on {@code target}: the setting when the attacker (or the owner of the
+     * projectile/summon) is the other fighter of the same tournament match, else 1.
+     */
+    public static float damageFactor(ServerPlayer target, net.minecraft.world.damagesource.DamageSource source) {
+        ActiveDuel duel = activeDuels.get(target.getUUID());
+        if (duel == null || duel.getTournament() == null) {
+            return 1f;
+        }
+        net.minecraft.world.entity.Entity attacker = source.getEntity();
+        if (attacker instanceof net.minecraft.world.entity.OwnableEntity ownable && ownable.getOwnerUUID() != null) {
+            UUID owner = ownable.getOwnerUUID();
+            return duel.getTournament().sideOf(owner) != 0 && !owner.equals(target.getUUID())
+                    ? (float) duel.getTournament().settings.damageMultiplier : 1f;
+        }
+        if (!(attacker instanceof ServerPlayer player) || player == target || activeDuels.get(player.getUUID()) != duel) {
+            return 1f;
+        }
+        return (float) duel.getTournament().settings.damageMultiplier;
+    }
+
     /** Healing multiplier for an entity (tournament overtime), 1 when none applies. */
     public static float healingFactor(net.minecraft.world.entity.LivingEntity entity) {
         if (!(entity instanceof ServerPlayer player)) {

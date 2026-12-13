@@ -18,6 +18,11 @@ public final class TournamentSettings {
 
     /** 0 = unlimited (the bracket grows to the next power of two). */
     public int maxParticipants = 0;
+    /**
+     * 0 = none. A scheduled tournament starts only with at least this many registered players online (else it is
+     * postponed 15 min once, then cancelled); a hand-run one can't be closed with fewer entrants.
+     */
+    public int minPlayers = 0;
     /** 1, 3 or 5: first to {@code bestOf / 2 + 1} round wins. */
     public int bestOf = 3;
     public LaunchMode launchMode = LaunchMode.MANUAL;
@@ -44,6 +49,8 @@ public final class TournamentSettings {
     public int pickSeconds = 20;
 
     public HpMode hpMode = HpMode.FIXED;
+    /** All damage between the two fighters is multiplied by this (1 = normal, 0.5 = half, 0.1 = a tenth). */
+    public double damageMultiplier = 1.0;
 
     public int readySeconds = 60;
     public int countdownSeconds = 5;
@@ -90,6 +97,8 @@ public final class TournamentSettings {
     public List<String> validate(int kitCount) {
         List<String> problems = new ArrayList<>();
         if (maxParticipants != 0 && maxParticipants < 2) problems.add("max_participants");
+        if (minPlayers < 0 || minPlayers == 1 || (maxParticipants != 0 && minPlayers > maxParticipants)) problems.add("min_players");
+        if (!(damageMultiplier >= 0.01 && damageMultiplier <= 10)) problems.add("damage_multiplier");
         if (bestOf != 1 && bestOf != 3 && bestOf != 5) problems.add("best_of");
         if (breakSeconds < 0 || breakSeconds > 3600) problems.add("break_seconds");
         if (activeArenas < 1 || activeArenas > 64) problems.add("active_arenas");
@@ -116,6 +125,8 @@ public final class TournamentSettings {
         c.includeSkillTree = includeSkillTree;
         c.keepBuffs = keepBuffs;
         c.ownGear = ownGear;
+        c.minPlayers = minPlayers;
+        c.damageMultiplier = damageMultiplier;
         c.level = level;
         c.bans = bans;
         c.bansPerPlayer = bansPerPlayer;

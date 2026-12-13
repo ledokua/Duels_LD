@@ -42,6 +42,7 @@ public final class TournamentManager {
             store = new TournamentStore(srv.getWorldPath(LevelResource.ROOT).normalize()
                     .resolve("data").resolve(DuelsLdMod.MOD_ID).resolve("tournaments"));
             TOURNAMENTS.clear();
+            TournamentSchedule.load();
             for (Tournament t : store.loadAll()) {
                 TOURNAMENTS.put(t.id, t);
                 if (resetStale(t)) store.save(t);
@@ -60,6 +61,14 @@ public final class TournamentManager {
             server = null;
         });
         ServerPlayConnectionEvents.JOIN.register((handler, sender, srv) -> onJoin(handler.getPlayer()));
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(srv -> {
+            if (srv.getTickCount() % 100 == 0 && store != null) TournamentAuto.tick(srv);
+            if (eventsDirty && srv.getTickCount() % 20 == 0) {
+                eventsDirty = false;
+                EdenBridge.eventsChanged(srv);
+            }
+        });
+        EdenBridge.registerEvents(new TournamentEvents());
     }
 
     // ---- lookups ----
@@ -101,7 +110,22 @@ public final class TournamentManager {
         return t.bracket == null || t.bracket.current(player) != null;
     }
 
+    /** Eden's hub event cards need a resend (at most once a second). */
+    private static boolean eventsDirty;
+
+    static void eventsChanged() {
+        eventsDirty = true;
+    }
+
+    /** Scheduled tournament cancelled for too few players: the offline registered players hear it at login. */
+    static void noteCancelledForFew(Tournament t, List<UUID> offline) {
+        t.notifyCancelled.clear();
+        t.notifyCancelled.addAll(offline);
+        save(t);
+    }
+
     private static void save(Tournament t) {
+        eventsDirty = true;
         if (store != null) store.save(t);
         if (server != null) {
             BracketSync.changed(server, t);
@@ -272,6 +296,9 @@ public final class TournamentManager {
         if (t == null) return Result.fail(tr("error.none"));
         if (t.state != Tournament.State.REGISTRATION) return Result.fail(tr("error.not_registration"));
         if (t.entrants.size() < 2) return Result.fail(tr("error.too_few", t.entrants.size()));
+        if (t.settings.minPlayers > 0 && t.entrants.size() < t.settings.minPlayers) {
+            return Result.fail(tr("error.below_min", t.entrants.size(), t.settings.minPlayers));
+        }
         t.seed = System.nanoTime() ^ t.createdAt;
         t.bracket = Bracket.seed(t.entrantIds(), t.seed);
         t.state = Tournament.State.RUNNING;
@@ -605,6 +632,11 @@ public final class TournamentManager {
         for (Tournament t : TOURNAMENTS.values()) {
             if (t.state == Tournament.State.FINISHED && player.getUUID().equals(t.champion) && !t.rewardGiven) {
                 giveReward(srv, t, player);
+            }
+            if (t.notifyCancelled.remove(player.getUUID())) {
+                player.sendSystemMessage(tr("auto.cancelled_login", t.displayName())
+                        .withStyle(ChatFormatting.RED));
+                save(t);
             }
         }
         Tournament t = active();

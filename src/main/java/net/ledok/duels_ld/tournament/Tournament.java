@@ -80,6 +80,16 @@ public final class Tournament {
     public long finishedAt;
     public boolean rewardGiven;
     public List<AuditEntry> audit = new ArrayList<>();
+    /** Scheduled tournaments: when registration closes and the bracket starts (epoch ms); 0 = closed by staff. */
+    public long startsAt;
+    /** The schedule entry that created it ("" = made by hand). */
+    public String scheduleId = "";
+    /** The schedule occurrence it was made for (epoch ms of the planned start; 0 = made by hand). */
+    public long scheduledFor;
+    /** Registered players who were offline when it was cancelled for too few players: told at their next login. */
+    public List<UUID> notifyCancelled = new ArrayList<>();
+    /** Already postponed once for too few players online. */
+    public boolean postponed;
 
     public Tournament() {
     }

@@ -230,6 +230,70 @@ public final class EdenBridge {
         }
     }
 
+    // ---- hub events (Eden 1.3.163+) ----
+
+    private static final boolean EVENTS = AVAILABLE && hasClass("net.ledok.eden_ld.api.hub.EdenEventsApi$Provider");
+
+    /** One card in Eden's hub (mirrors {@code EdenEventsApi.Event}, so callers don't need Eden). */
+    public record EventCard(String id, net.minecraft.network.chat.Component title, net.minecraft.network.chat.Component status,
+                            long startsAt, int registered, int minPlayers, int maxPlayers, boolean joined,
+                            @org.jetbrains.annotations.Nullable net.minecraft.network.chat.Component home,
+                            @org.jetbrains.annotations.Nullable String homeAction, List<EventAction> actions) {
+    }
+
+    public record EventAction(String id, net.minecraft.network.chat.Component label,
+                              @org.jetbrains.annotations.Nullable net.minecraft.network.chat.Component tooltip) {
+    }
+
+    public interface EventSource {
+        List<EventCard> events(ServerPlayer viewer);
+
+        void action(ServerPlayer player, String event, String action);
+    }
+
+    public static void registerEvents(EventSource source) {
+        if (EVENTS) Events.register(source);
+    }
+
+    /** Something on the cards changed: Eden sends everyone's list again. */
+    public static void eventsChanged(net.minecraft.server.MinecraftServer server) {
+        if (!EVENTS) return;
+        try {
+            Events.changed(server);
+        } catch (RuntimeException | LinkageError e) {
+            net.ledok.duels_ld.DuelsLdMod.LOGGER.warn("[Duels] Eden hub events update failed: {}", e.toString());
+        }
+    }
+
+    private static final class Events {
+        static void register(EventSource source) {
+            net.ledok.eden_ld.api.hub.EdenEventsApi.register("duels_ld", new net.ledok.eden_ld.api.hub.EdenEventsApi.Provider() {
+                @Override
+                public List<net.ledok.eden_ld.api.hub.EdenEventsApi.Event> events(ServerPlayer viewer) {
+                    List<net.ledok.eden_ld.api.hub.EdenEventsApi.Event> out = new java.util.ArrayList<>();
+                    for (EventCard c : source.events(viewer)) {
+                        List<net.ledok.eden_ld.api.hub.EdenEventsApi.Action> actions = new java.util.ArrayList<>();
+                        for (EventAction a : c.actions()) {
+                            actions.add(new net.ledok.eden_ld.api.hub.EdenEventsApi.Action(a.id(), a.label(), a.tooltip()));
+                        }
+                        out.add(new net.ledok.eden_ld.api.hub.EdenEventsApi.Event(c.id(), c.title(), c.status(), c.startsAt(),
+                                c.registered(), c.minPlayers(), c.maxPlayers(), c.joined(), c.home(), c.homeAction(), actions));
+                    }
+                    return out;
+                }
+
+                @Override
+                public void action(ServerPlayer player, String event, String action) {
+                    source.action(player, event, action);
+                }
+            });
+        }
+
+        static void changed(net.minecraft.server.MinecraftServer server) {
+            net.ledok.eden_ld.api.hub.EdenEventsApi.changed(server);
+        }
+    }
+
     public static boolean sectionsAvailable() {
         return SECTIONS;
     }
