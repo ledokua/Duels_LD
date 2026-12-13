@@ -21,7 +21,7 @@ public abstract class ActiveMatch {
     private final ServerBossEvent bossBar;
     private long startTime;
     private boolean countdown = true;
-    private final int initialCountdownSeconds;
+    private int initialCountdownSeconds;
     private int countdownSeconds;
     private int countdownTicks = 0;
     private String arenaName;
@@ -41,6 +41,10 @@ public abstract class ActiveMatch {
     /** The stored combat record once the fight ended ("" = none), and each fighter's totals from it. */
     private String combatRecord = "";
     private Map<UUID, net.ledok.duels_ld.integration.ArenasBridge.Summary> combatSummaries = Map.of();
+    /** The tournament series this match plays (all its rounds), or null. */
+    private net.ledok.duels_ld.tournament.TournamentRound tournament;
+    /** Reconnect grace for this match in ms, or -1 for the config's. */
+    private long graceOverrideMs = -1L;
 
     protected ActiveMatch(DuelSettings settings) {
         this.settings = settings;
@@ -95,6 +99,19 @@ public abstract class ActiveMatch {
     public void setRentalSession(String rentalSession) { this.rentalSession = rentalSession; }
 
     public String getMatchId() { return matchId; }
+    public net.ledok.duels_ld.tournament.TournamentRound getTournament() { return tournament; }
+    public void setTournament(net.ledok.duels_ld.tournament.TournamentRound tournament) { this.tournament = tournament; }
+    public boolean isTournament() { return tournament != null; }
+    public long getGraceOverrideMs() { return graceOverrideMs; }
+    public void setGraceOverrideMs(long graceOverrideMs) { this.graceOverrideMs = graceOverrideMs; }
+
+    /** Starts the countdown again with {@code seconds} (a tournament's next round, or its own countdown length). */
+    public void resetCountdown(int seconds) {
+        this.initialCountdownSeconds = Math.max(1, seconds);
+        this.countdownSeconds = this.initialCountdownSeconds;
+        this.countdownTicks = 0;
+        this.countdown = true;
+    }
     public Object getCombatLog() { return combatLog; }
     public void setCombatLog(Object combatLog) { this.combatLog = combatLog; }
     public String getCombatRecord() { return combatRecord; }
@@ -112,6 +129,7 @@ public abstract class ActiveMatch {
 
     public long getPausedMs() { return pausedMs; }
     public void addPausedMs(long delta) { pausedMs += delta; }
+    public void resetPausedMs() { pausedMs = 0L; }
 
     /** Returns ms since the previous tick (0 on the first call) and records the current time. */
     public long tickDelta(long now) {

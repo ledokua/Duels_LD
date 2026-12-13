@@ -74,6 +74,9 @@ public class DuelsLdMod implements ModInitializer {
         DuelManager.init();
         MatchmakingManager.init();
         net.ledok.duels_ld.wager.WagerManager.init();
+        net.ledok.duels_ld.tournament.BracketSync.registerPayloads();
+        net.ledok.duels_ld.tournament.AdminSync.registerPayloads();
+        net.ledok.duels_ld.tournament.TournamentManager.init();
         net.ledok.duels_ld.wager.WagerStakeMenu.register();
         net.ledok.duels_ld.wager.WagerScreens.registerPayloads();
         net.ledok.duels_ld.wager.WagerScreens.registerReceivers();
@@ -88,6 +91,7 @@ public class DuelsLdMod implements ModInitializer {
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
             DuelCommand.register(dispatcher);
             net.ledok.duels_ld.command.WagerCommand.register(dispatcher);
+            net.ledok.duels_ld.command.TournamentCommand.register(dispatcher);
         });
     }
 }

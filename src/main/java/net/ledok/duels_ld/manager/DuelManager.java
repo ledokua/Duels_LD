@@ -314,6 +314,7 @@ public class DuelManager {
                 source.getMsgId(),
                 player.getHealth());
             UUID winnerUUID = getOpponentUUID(duel, player.getUUID());
+            TournamentRounds.onLethal(duel, player.getUUID(), player.server.getTickCount());
             player.setHealth(player.getMaxHealth());
             // Never end (and teleport) from inside the damage handling: the cross-dimension
             // teleport there desynced the player's chunk tracking (DistanceManager NPE, the client
@@ -376,11 +377,27 @@ public class DuelManager {
 
     /** Starts a ranked 1v1 in an arena: rental builds are picked before the countdown ({@link RankedRental}). */
     public static void startMatchmakingDuel(ServerPlayer player1, ServerPlayer player2, DuelSettings settings, ArenaManager.Arena arena, ArenaManager.SpawnPoint spawn1, ArenaManager.SpawnPoint spawn2) {
-        startArenaDuel(player1, player2, settings, arena, spawn1, spawn2, 0);
+        startArenaDuel(player1, player2, settings, arena, spawn1, spawn2, 0, null);
+    }
+
+    /**
+     * Starts a tournament series in an arena: one duel for all its rounds ({@link TournamentRounds}). Player 1 is the
+     * series' side A. The arena must already be marked active by the caller.
+     */
+    public static boolean startTournamentDuel(ServerPlayer sideA, ServerPlayer sideB, ArenaManager.Arena arena,
+                                              ArenaManager.SpawnPoint spawnA, ArenaManager.SpawnPoint spawnB,
+                                              net.ledok.duels_ld.tournament.TournamentRound run) {
+        DuelSettings settings = new DuelSettings();
+        settings.setDurationSeconds(run.settings.roundSeconds);
+        settings.setWinHpPercentage(0);
+        startArenaDuel(sideA, sideB, settings, arena, spawnA, spawnB, 0, run);
+        ActiveDuel duel = getDuel(sideA);
+        return duel != null && duel.getTournament() == run;
     }
 
     private static void startArenaDuel(ServerPlayer player1, ServerPlayer player2, DuelSettings settings, ArenaManager.Arena arena,
-                                       ArenaManager.SpawnPoint spawn1, ArenaManager.SpawnPoint spawn2, int wagerNumber) {
+                                       ArenaManager.SpawnPoint spawn1, ArenaManager.SpawnPoint spawn2, int wagerNumber,
+                                       net.ledok.duels_ld.tournament.TournamentRound tournament) {
         Vec3 pos1 = spawn1.center();
         Vec3 pos2 = spawn2.center();
         if (arena != null) {
@@ -413,12 +430,20 @@ public class DuelManager {
             duel.setSpawnFacing(player2.getUUID(), spawn2.yaw(), spawn2.pitch());
             duel.setMatchmaking(true);
             duel.setWagerNumber(wagerNumber);
+            duel.setTournament(tournament);
             ArenaCleanup.onFightStart(player1.server, arena.name, "start", duelLabel(player1.server, List.of(duel.getPlayer1(), duel.getPlayer2())));
         }
         if (duel == null) {
             return;
         }
         syncRankedLevel(duel, List.of(player1, player2));
+        if (duel.isTournament()) {
+            net.ledok.duels_ld.tournament.TournamentSettings ts = duel.getTournament().settings;
+            duel.setGraceOverrideMs(ts.disconnect == net.ledok.duels_ld.tournament.TournamentSettings.Disconnect.INSTANT
+                ? 0L : Math.max(5, ts.reconnectSeconds) * 1000L);
+            TournamentRounds.beginRound(player1.server, duel);
+            return;
+        }
         boolean picking = duel.isMatchmaking() && !duel.isWager()
             && RankedRental.startPickPhase(player1.server, duel, List.of(duel.getPlayer1(), duel.getPlayer2()));
         if (!picking) {
@@ -437,7 +462,7 @@ public class DuelManager {
         DuelSettings settings = new DuelSettings();
         settings.setDurationSeconds(durationSeconds);
         settings.setWinHpPercentage(0);
-        startArenaDuel(author, challenger, settings, arena, spawn1, spawn2, number);
+        startArenaDuel(author, challenger, settings, arena, spawn1, spawn2, number, null);
     }
 
     /** Ends the running fight of wager duel {@code number} as a draw (staff cancel, a ban). */
@@ -584,6 +609,9 @@ public class DuelManager {
         for (ActiveDuel duel : new HashSet<>(activeDuels.values())) {
             DuelCombatLog.cancel(server, duel);
             ArenaCleanup.onFightEnd(server, duel.getArenaName(), "server stopping");
+            if (duel.isTournament()) {
+                net.ledok.duels_ld.tournament.TournamentManager.onSeriesEnd(server, duel.getTournament(), true);
+            }
             RankedRental.endRentals(server, duel, List.of(duel.getPlayer1(), duel.getPlayer2()));
             for (UUID id : List.of(duel.getPlayer1(), duel.getPlayer2())) {
                 ServerPlayer player = server.getPlayerList().getPlayer(id);
@@ -672,6 +700,12 @@ public class DuelManager {
                 p1.hurtMarked = true;
                 p2.hurtMarked = true;
 
+                if (TournamentRounds.isPicking(duel)) {
+                    if (TournamentRounds.tickPicking(server, duel, currentTime) == TournamentRounds.PickState.FAILED) {
+                        endDuel(server, duel, true, null, true);
+                    }
+                    continue;
+                }
                 if (duel.isPickPhase()) {
                     RankedRental.Phase phase = RankedRental.tick(server, duel, List.of(duel.getPlayer1(), duel.getPlayer2()), currentTime);
                     if (phase == RankedRental.Phase.FAILED) {
@@ -698,8 +732,14 @@ public class DuelManager {
                         // Entities load a few ticks after their chunk: sweep again as the fight begins.
                         ArenaCleanup.onFightStart(server, duel.getArenaName(), "fight", duelLabel(server, List.of(duel.getPlayer1(), duel.getPlayer2())));
                         // Buffs go aside first, so the combat log starts clean.
-                        DuelBuffs.suspend(server, duel, DuelsApi.Mode.ONE_V_ONE, List.of(duel.getPlayer1(), duel.getPlayer2()));
+                        // A tournament series stashes them once, at its first round.
+                        if (!duel.isTournament() || duel.getTournament().records.isEmpty()) {
+                            DuelBuffs.suspend(server, duel, DuelsApi.Mode.ONE_V_ONE, List.of(duel.getPlayer1(), duel.getPlayer2()));
+                        }
                         DuelCombatLog.start(server, duel, DuelsApi.Mode.ONE_V_ONE, List.of(duel.getPlayer1(), duel.getPlayer2()));
+                        if (duel.isTournament()) {
+                            TournamentRounds.onFightStart(duel);
+                        }
                         p1.sendSystemMessage(Component.translatable("duels_ld.duel.fight"));
                         p2.sendSystemMessage(Component.translatable("duels_ld.duel.fight"));
                     } else {
@@ -711,6 +751,12 @@ public class DuelManager {
                 long elapsed = (currentTime - duel.getStartTime() - duel.getPausedMs()) / 1000;
                 long remaining = duel.getSettings().getDurationSeconds() - elapsed;
 
+                if (remaining <= 0 && duel.isTournament()) {
+                    if (TournamentRounds.onTimeout(server, duel, p1, p2)) {
+                        endDuel(server, duel, false, null);
+                    }
+                    continue;
+                }
                 if (remaining <= 0 && duel.isWager()) {
                     // Wager fights aren't decided on points: time running out is a draw.
                     endDuel(server, duel, true, null);
@@ -744,6 +790,37 @@ public class DuelManager {
         processRecentlyEnded(server, currentTime);
     }
     
+    /**
+     * Stops a running tournament series without a result (staff action, tournament cancelled): everyone is restored
+     * and the series goes back to PENDING. False when that series isn't running.
+     */
+    public static boolean abortTournamentSeries(MinecraftServer server, String tournamentId, String seriesId) {
+        for (ActiveDuel duel : new HashSet<>(activeDuels.values())) {
+            net.ledok.duels_ld.tournament.TournamentRound run = duel.getTournament();
+            if (run != null && run.tournamentId.equals(tournamentId) && run.seriesId.equals(seriesId)) {
+                DuelCombatLog.cancel(server, duel);
+                endDuel(server, duel, true, null, true);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Healing multiplier for an entity (tournament overtime), 1 when none applies. */
+    public static float healingFactor(net.minecraft.world.entity.LivingEntity entity) {
+        if (!(entity instanceof ServerPlayer player)) {
+            return 1f;
+        }
+        ActiveDuel duel = activeDuels.get(player.getUUID());
+        return duel == null ? 1f : TournamentRounds.healingFactor(duel);
+    }
+
+    /** In a tournament series (between rounds too): XP is frozen. */
+    public static boolean isInTournament(ServerPlayer player) {
+        ActiveDuel duel = activeDuels.get(player.getUUID());
+        return duel != null && duel.getTournament() != null;
+    }
+
     public static boolean isInDuel(ServerPlayer player) {
         UUID playerId = player.getUUID();
         return activeDuels.containsKey(playerId) || activeTeamDuels.containsKey(playerId);
@@ -781,6 +858,11 @@ public class DuelManager {
      * but no result, rating, stats, history or reward is recorded.
      */
     private static void endDuel(MinecraftServer server, ActiveDuel duel, boolean draw, UUID winnerUUID, boolean cancelled) {
+        // A tournament round ended: the series goes on in the same arena unless it is decided.
+        if (!cancelled && duel.isTournament() && !duel.getTournament().finishing
+            && TournamentRounds.onRoundEnd(server, duel, draw, winnerUUID)) {
+            return;
+        }
         Map<UUID, Integer> ratingsBefore = ratings(DuelsApi.Mode.ONE_V_ONE, List.of(duel.getPlayer1(), duel.getPlayer2()));
         Scoreboard scoreboard = server.getScoreboard();
         PlayerTeam team1 = scoreboard.getPlayerTeam(duel.getTeamName() + "_1");
@@ -810,7 +892,10 @@ public class DuelManager {
             DuelCombatLog.cancel(server, duel);
         } else {
             DuelCombatLog.end(server, duel, draw || winnerUUID == null ? 0 : duel.getTeamOf(winnerUUID));
-            DuelCombatLog.announce(server, duel, List.of(duel.getPlayer1(), duel.getPlayer2()));
+            // Tournament rounds announced their own records.
+            if (!duel.isTournament()) {
+                DuelCombatLog.announce(server, duel, List.of(duel.getPlayer1(), duel.getPlayer2()));
+            }
         }
 
         // Clear what the fight left in the arena while it's still loaded, before anyone leaves;
@@ -824,6 +909,15 @@ public class DuelManager {
 
         recordMatchEnd(player1, duel.getArenaName());
         recordMatchEnd(player2, duel.getArenaName());
+
+        if (duel.isTournament()) {
+            // No ratings, stats, history or rewards: the bracket records the series.
+            if (duel.getArenaName() != null) {
+                ArenaManager.markInactive(duel.getArenaName());
+            }
+            net.ledok.duels_ld.tournament.TournamentManager.onSeriesEnd(server, duel.getTournament(), cancelled);
+            return;
+        }
 
         if (cancelled) {
             if (duel.getArenaName() != null) {
@@ -1102,8 +1196,8 @@ public class DuelManager {
             if (player == null) {
                 continue;
             }
-            RankedLevelSync.apply(player);
-            if (MatchmakingConfigManager.getConfig().battle.healAndFeedAtStart) {
+            RankedLevelSync.apply(player, RankedLevelSync.levelFor(match));
+            if (MatchmakingConfigManager.getConfig().battle.healAndFeedAtStart || match.isTournament()) {
                 player.setHealth(player.getMaxHealth());
             }
             match.setLastHealth(player.getUUID(), player.getHealth());
@@ -1120,7 +1214,7 @@ public class DuelManager {
         if (!RankedLevelSync.applies(match)) {
             return;
         }
-        RankedLevelSync.apply(player);
+        RankedLevelSync.apply(player, RankedLevelSync.levelFor(match));
         if (Float.isNaN(before)) {
             return;
         }
@@ -1198,7 +1292,8 @@ public class DuelManager {
             duel.markDisconnected(id, now);
             return false;
         }
-        long grace = duel.isWager() ? Math.max(0, WagerConfig.get().fightReconnectSeconds) * 1000L : reconnectGraceMs();
+        long grace = duel.getGraceOverrideMs() >= 0 ? duel.getGraceOverrideMs()
+            : duel.isWager() ? Math.max(0, WagerConfig.get().fightReconnectSeconds) * 1000L : reconnectGraceMs();
         return now - since >= grace;
     }
 
@@ -1254,6 +1349,7 @@ public class DuelManager {
             duel.clearDisconnected(id);
             resumeIntoArena(player, duel.getSpawnPosition(id), duel.getFreezePosition(id), duel.getSpawnYaw(id), duel.getSpawnPitch(id), duel.getBossBar(), duel.isCountdown());
             RankedRental.openPicker(player, duel);
+            TournamentRounds.onReconnect(player, duel);
             resyncRankedLevel(duel, player);
             DuelCombatLog.rejoin(duel, player);
             notifyOthers(server, List.of(duel.getPlayer1(), duel.getPlayer2()), id,
@@ -1841,7 +1937,7 @@ public class DuelManager {
         duel.setSpawnFacing(id, spawn.yaw(), spawn.pitch());
     }
 
-    private static void teleportToSpawn(ActiveDuel duel, ArenaManager.Arena arena, ServerPlayer player) {
+    static void teleportToSpawn(ActiveDuel duel, ArenaManager.Arena arena, ServerPlayer player) {
         Vec3 spawn = duel.getSpawnPosition(player.getUUID());
         if (spawn == null) {
             return;

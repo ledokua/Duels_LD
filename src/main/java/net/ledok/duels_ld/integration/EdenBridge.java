@@ -189,6 +189,198 @@ public final class EdenBridge {
         return RENTAL ? Impl.kitLevel(kitId) : -1;
     }
 
+    // ── Tournaments: picker bans, allowed kits, per-session skill tree (Eden 1.3.159+); click prompts (1.3.148+) ──
+
+    private static final boolean TOURNEY = RENTAL && hasClass("net.ledok.eden_ld.api.rental.EdenRentalApi$BanRequest");
+    private static final boolean PROMPTS = AVAILABLE && hasClass("net.ledok.eden_ld.api.prompt.EdenClickPrompts");
+    /** Eden 1.3.162+: Moderation sections and the public staff-log call. */
+    private static final boolean SECTIONS = AVAILABLE && hasMethod("net.ledok.eden_ld.api.hub.EdenModerationApi",
+            "registerSection", String.class, String.class);
+
+    private static boolean hasMethod(String cls, String name, Class<?>... args) {
+        try {
+            Class.forName(cls, false, EdenBridge.class.getClassLoader()).getMethod(name, args);
+            return true;
+        } catch (ReflectiveOperationException | LinkageError e) {
+            return false;
+        }
+    }
+
+    /** Eden with {@code EdenRentalApi.beginOwnCopy}: own-gear tournaments fight in copies (LeDok's D3). */
+    private static final boolean OWN_COPY = RENTAL && hasMethod("net.ledok.eden_ld.api.rental.EdenRentalApi",
+            "beginOwnCopy", ServerPlayer.class, String.class, boolean.class);
+
+    public static boolean ownCopyAvailable() {
+        return OWN_COPY;
+    }
+
+    /**
+     * Stashes the player's own items and gives them copies, marked as the session's rental items; {@code end} gives
+     * the untouched originals back. False when it couldn't (nothing changed).
+     */
+    public static boolean beginOwnCopy(ServerPlayer player, String session, boolean keepSkillTree) {
+        if (!OWN_COPY) return false;
+        try {
+            return (boolean) net.ledok.eden_ld.api.rental.EdenRentalApi.class
+                    .getMethod("beginOwnCopy", ServerPlayer.class, String.class, boolean.class)
+                    .invoke(null, player, session, keepSkillTree);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            net.ledok.duels_ld.DuelsLdMod.LOGGER.warn("[Duels] Eden beginOwnCopy failed: {}", e.toString());
+            return false;
+        }
+    }
+
+    public static boolean sectionsAvailable() {
+        return SECTIONS;
+    }
+
+    /** Registers Duels' tournament section in Eden's Moderation window (server side: who may see it). */
+    public static void registerModerationSection(String id, String node) {
+        if (SECTIONS) Sections.register(id, node);
+    }
+
+    /** A confirmed staff action into Eden's staff log ({@code action} = "tournament.verb"). */
+    public static void staffAudit(net.minecraft.server.MinecraftServer server, @org.jetbrains.annotations.Nullable ServerPlayer staff,
+                                  String action, @org.jetbrains.annotations.Nullable java.util.UUID target, String detail) {
+        if (!SECTIONS) return;
+        try {
+            Sections.audit(server, staff, action, target, detail);
+        } catch (RuntimeException | LinkageError e) {
+            net.ledok.duels_ld.DuelsLdMod.LOGGER.warn("[Duels] Eden staff log failed: {}", e.toString());
+        }
+    }
+
+    private static final class Sections {
+        static void register(String id, String node) {
+            net.ledok.eden_ld.api.hub.EdenModerationApi.registerSection(id, node);
+        }
+
+        static void audit(net.minecraft.server.MinecraftServer server, ServerPlayer staff, String action, java.util.UUID target, String detail) {
+            net.ledok.eden_ld.api.hub.EdenModerationApi.audit(server, staff, action, target, detail);
+        }
+    }
+
+    /** Eden 1.3.159+: ban picker, allowed kits per picker, and the skill-tree choice per rental. */
+    public static boolean tournamentPicksAvailable() {
+        return TOURNEY;
+    }
+
+    /**
+     * The rental picker limited to {@code allowed} kits (null = all). Before Eden 1.3.159 the limit is ignored, so the
+     * caller must re-check the pick.
+     */
+    public static boolean openRentalPicker(ServerPlayer player, int level, net.minecraft.network.chat.Component title,
+                                           net.minecraft.network.chat.Component subtitle, @org.jetbrains.annotations.Nullable Pick current,
+                                           long deadlineMs, @org.jetbrains.annotations.Nullable List<String> allowed,
+                                           java.util.function.Consumer<Pick> onPick, Runnable onClose) {
+        if (TOURNEY && player != null) {
+            return Tourney.open(player, level, title, subtitle, current, deadlineMs, allowed, onPick, onClose);
+        }
+        return openRentalPicker(player, level, title, subtitle, current, deadlineMs, onPick, onClose);
+    }
+
+    /** Opens the ban picker; false (skip the bans) before Eden 1.3.159, on an older client, or with no kits. */
+    public static boolean openBanPicker(ServerPlayer player, int level, net.minecraft.network.chat.Component title,
+                                        net.minecraft.network.chat.Component subtitle, int bans,
+                                        @org.jetbrains.annotations.Nullable List<String> allowed, long deadlineMs,
+                                        java.util.function.Consumer<List<String>> onBans, Runnable onClose) {
+        return TOURNEY && player != null && Tourney.ban(player, level, title, subtitle, bans, allowed, deadlineMs, onBans, onClose);
+    }
+
+    /** Lends the pick; {@code keepSkillTree} overrides Eden's rental.json for this session (1.3.159+, else ignored). */
+    public static boolean beginRental(ServerPlayer player, String session, Pick pick, boolean keepSkillTree) {
+        if (TOURNEY) {
+            return Tourney.begin(player, session, pick, keepSkillTree);
+        }
+        return beginRental(player, session, pick);
+    }
+
+    /** Ends an online player's rental now; {@code health} NaN leaves health as it is (Eden 1.3.133+). */
+    public static void endRentalKeepHealth(ServerPlayer player) {
+        if (TOURNEY && player != null) {
+            Tourney.end(player);
+        } else if (player != null) {
+            endRental(player.server, player.getUUID());
+        }
+    }
+
+    public static boolean promptsAvailable(ServerPlayer player) {
+        return PROMPTS && player != null && Prompts.supported(player);
+    }
+
+    /** Shows (or updates) an on-screen click prompt; false when the client can't show it (use the chat fallback). */
+    public static boolean showPrompt(ServerPlayer player, net.minecraft.resources.ResourceLocation id,
+                                     net.minecraft.network.chat.Component title,
+                                     @org.jetbrains.annotations.Nullable net.minecraft.network.chat.Component subtitle, boolean danger) {
+        return PROMPTS && player != null && Prompts.show(player, id, title, subtitle, danger);
+    }
+
+    public static void hidePrompt(ServerPlayer player, net.minecraft.resources.ResourceLocation id) {
+        if (PROMPTS && player != null) {
+            Prompts.hide(player, id);
+        }
+    }
+
+    /** One handler for presses of this namespace's prompts (call once at init). */
+    public static void onPromptPressed(String namespace, BiConsumer<ServerPlayer, net.minecraft.resources.ResourceLocation> handler) {
+        if (PROMPTS) {
+            Prompts.listen(namespace, handler);
+        }
+    }
+
+    private static final class Tourney {
+        static boolean open(ServerPlayer player, int level, net.minecraft.network.chat.Component title,
+                            net.minecraft.network.chat.Component subtitle, Pick current, long deadlineMs, List<String> allowed,
+                            java.util.function.Consumer<Pick> onPick, Runnable onClose) {
+            var api = new net.ledok.eden_ld.api.rental.EdenRentalApi.PickerRequest(level, title, subtitle,
+                current == null ? null : new net.ledok.eden_ld.api.rental.EdenRentalApi.Pick(current.kitId(), current.spells()),
+                deadlineMs, pick -> onPick.accept(new Pick(pick.kitId(), pick.spells())), onClose, allowed);
+            return net.ledok.eden_ld.api.rental.EdenRentalApi.openPicker(player, api);
+        }
+
+        static boolean ban(ServerPlayer player, int level, net.minecraft.network.chat.Component title,
+                           net.minecraft.network.chat.Component subtitle, int bans, List<String> allowed, long deadlineMs,
+                           java.util.function.Consumer<List<String>> onBans, Runnable onClose) {
+            var api = new net.ledok.eden_ld.api.rental.EdenRentalApi.BanRequest(level, title, subtitle, bans, allowed,
+                deadlineMs, onBans, onClose);
+            return net.ledok.eden_ld.api.rental.EdenRentalApi.openBanPicker(player, api);
+        }
+
+        static void end(ServerPlayer player) {
+            net.ledok.eden_ld.api.rental.EdenRentalApi.end(player, Float.NaN);
+        }
+
+        static boolean begin(ServerPlayer player, String session, Pick pick, boolean keepSkillTree) {
+            return net.ledok.eden_ld.api.rental.EdenRentalApi.begin(player, session,
+                new net.ledok.eden_ld.api.rental.EdenRentalApi.Pick(pick.kitId(), pick.spells()), keepSkillTree);
+        }
+    }
+
+    private static final class Prompts {
+        static boolean supported(ServerPlayer player) {
+            return net.ledok.eden_ld.api.prompt.EdenClickPrompts.isSupported(player);
+        }
+
+        static boolean show(ServerPlayer player, net.minecraft.resources.ResourceLocation id, net.minecraft.network.chat.Component title,
+                            net.minecraft.network.chat.Component subtitle, boolean danger) {
+            var prompt = net.ledok.eden_ld.api.prompt.EdenClickPrompts.Prompt.of(id, title)
+                .withStyle(danger ? net.ledok.eden_ld.api.prompt.EdenClickPrompts.Style.DANGER
+                    : net.ledok.eden_ld.api.prompt.EdenClickPrompts.Style.PRIMARY);
+            if (subtitle != null) {
+                prompt = prompt.withSubtitle(subtitle);
+            }
+            return net.ledok.eden_ld.api.prompt.EdenClickPrompts.show(player, prompt);
+        }
+
+        static void hide(ServerPlayer player, net.minecraft.resources.ResourceLocation id) {
+            net.ledok.eden_ld.api.prompt.EdenClickPrompts.hide(player, id);
+        }
+
+        static void listen(String namespace, BiConsumer<ServerPlayer, net.minecraft.resources.ResourceLocation> handler) {
+            net.ledok.eden_ld.api.prompt.EdenClickPrompts.onPressed(namespace, handler::accept);
+        }
+    }
+
     private static final class Impl {
         static Optional<Party> getParty(MinecraftServer server, UUID player) {
             return EdenPartyApi.getParty(server, player)

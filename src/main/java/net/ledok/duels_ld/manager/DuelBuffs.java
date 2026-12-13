@@ -49,11 +49,18 @@ public final class DuelBuffs {
         if (match.isWager()) {
             return "wager";
         }
+        if (match.isTournament()) {
+            return "tournament";
+        }
         return (match.isMatchmaking() ? "ranked_" : "casual_") + size;
     }
 
     static boolean applies(ActiveMatch match, DuelsApi.Mode mode) {
         MatchmakingConfigManager.BuffStashConfig cfg = config();
+        if (match.isTournament()) {
+            // The tournament's own switch: buffs from before the match are kept or put aside for the whole series.
+            return cfg != null && !match.getTournament().settings.keepBuffs;
+        }
         return cfg != null && cfg.enabled && cfg.modes != null && cfg.modes.contains(kind(match, mode));
     }
 

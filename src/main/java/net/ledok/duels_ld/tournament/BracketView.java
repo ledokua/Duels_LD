@@ -1,0 +1,83 @@
+package net.ledok.duels_ld.tournament;
+
+import com.google.gson.Gson;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * What the bracket screen shows, built on the server for one viewer and sent as JSON
+ * ({@link net.ledok.duels_ld.tournament.net.BracketSyncPayload}). Plain fields only: the client reads it with
+ * {@link #fromJson}. Names are already resolved; statuses are the {@link Series.Status} names.
+ */
+public final class BracketView {
+    private static final Gson GSON = new Gson();
+
+    public String tournamentId = "";
+    public String name = "";
+    /** {@link Tournament.State} name. */
+    public String state = "";
+    public int bestOf;
+    public boolean auto;
+    public boolean paused;
+    /** The viewer may use the staff actions. */
+    public boolean staff;
+    /** The viewer's UUID as a string ("My Match"). */
+    public String viewer = "";
+    public String champion = "";
+    public int entrants;
+    /** Arenas resting after an Auto-Mode match. */
+    public List<ArenaBreak> breaks = new ArrayList<>();
+    /** rounds.get(r).get(i): round r (0 = first), pairing i from the top. Empty before the bracket is seeded. */
+    public List<List<Match>> rounds = new ArrayList<>();
+
+    public static final class ArenaBreak {
+        public String arena = "";
+        public int secondsLeft;
+        /** The pairing Auto-Mode starts next ("" = none known). */
+        public String nextSeries = "";
+    }
+
+    public static final class Match {
+        public String id = "";
+        public int round;
+        public int index;
+        public Side a = new Side();
+        public Side b = new Side();
+        /** {@link Series.Status} name: WAITING, PENDING, CONFIRMING, PICKING, IN_PROGRESS, COMPLETED. */
+        public String status = "";
+        /** 0 none, 1 side A, 2 side B, 3 nobody (both out). */
+        public int winner;
+        /** How it was decided: bye, win, forfeit, award, double_forfeit, voided. */
+        public String reason = "";
+        /** While IN_PROGRESS: the round being fought (1-based). */
+        public int liveRound;
+        /** While CONFIRMING: seconds left of the ready check. */
+        public int readySecondsLeft;
+        public String arena = "";
+        /** Staff may restart it (spec §3's lock: false once the winner started the next match). */
+        public boolean canRestart;
+    }
+
+    public static final class Side {
+        /** "" = empty slot (TBD) unless {@link #bye}. */
+        public String name = "";
+        public String uuid = "";
+        public boolean bye;
+        /** Withdrew or disqualified. */
+        public boolean out;
+        public int score;
+        /** In a running round: the kit's class name ("paladin_holy") and an item id for its icon; "" = none. */
+        public String kit = "";
+        public String kitIcon = "";
+    }
+
+    public String toJson() {
+        return GSON.toJson(this);
+    }
+
+    public static BracketView fromJson(String json) {
+        BracketView v = GSON.fromJson(json, BracketView.class);
+        return v == null ? new BracketView() : v;
+    }
+}

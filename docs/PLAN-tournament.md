@@ -170,6 +170,13 @@ already does.
 
 ## 8. Phases (each one is testable on its own)
 
+**Status 2026-12-12 (late):** T7 admin panel built (Eden 1.3.162 Moderation section + staff log). T5 (Auto-Mode, arena reservations, breaks) and T6 (bracket screen, staff menu, double warnings) built too. T1 + T3 built (1.11.0, uncommitted, unit tests pass, NOT tested in game: no free RAM). T4
+(bans/picks) came in early with Eden 1.3.159. T2 is partial: crash recovery uses the existing stores (DuelBackupStore,
+DuelBuffs, Eden rental stash, transient level sync). Still open:
+- the journal's state field;
+- own-gear copies (D3) are built in Duels; they wait for Eden's `beginOwnCopy`.
+(The XP freeze and the Spell Engine cooldown reset were built on 2026-12-13.)
+
 | Phase | What | Test |
 |---|---|---|
 | T1 | Settings + validation, tournament store, registration commands, bracket generator with BYE + cascade (unit tests) | Unit tests, `/duel tournament …` |
@@ -183,8 +190,8 @@ already does.
 ## Decisions
 
 **LeDok 2026-12-12:** D1 = yes (tree reset+locked, fixed-level HP, kit gear/spells, XP frozen). D2 = Eden Moderation +
-StaffAudit. D5 = early slice T1–T3 first (manual starts, commands, no bans, no bracket screen). D3/D4 open, defaults
-used until asked: copy-in-stash own gear, one combat record per round.
+StaffAudit. D5 = early slice T1–T3 first (manual starts, commands, no bans, no bracket screen). **LeDok 2026-12-13:** D3 =
+copies (each round fresh copies of own gear via Eden `beginOwnCopy`), D4 = one combat record per round.
 
 
 - **D1, "No progression at all":** on Fallen Eden that would be: tree reset and locked, HP from the tournament level
@@ -199,3 +206,22 @@ used until asked: copy-in-stash own gear, one combat record per round.
 - **D4, combat log:** one record per round (works now), or one per series (needs Arenas work).
 - **D5, version:** a new 1.11.0 with all phases before TEST, or ship T1–T3 first (manual matches, no bans, no bracket
   screen) so you can try it early.
+
+## Bracket screen look (LeDok's reference picture, relayed by MCP eden 2026-12-12)
+
+- **Layout:** single elimination, one column per round, left to right (quarterfinals → semifinals → final). Each match
+  box is centered vertically between its two feeder matches; the final is centered.
+- **Match box:**
+  - a dark grey rectangle with a subtle border;
+  - two rows, one name per row, in red text;
+  - a darker narrow cell at the right of each row for the score or result;
+  - the winner is marked with a check.
+- **Connectors:** thin light-grey elbow lines join each pair of matches to their next-round box; the final is fed by
+  two long horizontal lines.
+- **Empty bracket:** every slot is drawn before the players are known (empty rows).
+- **Background:** near-black (#111-ish).
+- **Spec §3 extras on top:**
+  - status label and kit icon in a running match;
+  - pan/zoom and a "My Match" button;
+  - Auto-Mode header with the break timer;
+  - staff click menu.

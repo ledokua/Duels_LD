@@ -98,6 +98,15 @@ dependencies {
     // from a local fileTree mod in the dev runtime, so the driver is missing on the classpath
     // ("No suitable driver found for jdbc:sqlite"). Provide it explicitly for dev runs only.
     runtimeOnly "org.xerial:sqlite-jdbc:3.49.1.0"
+
+    // Unit tests for the pure tournament logic (bracket, settings validation).
+    testImplementation platform("org.junit:junit-bom:5.10.2")
+    testImplementation "org.junit.jupiter:junit-jupiter"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+test {
+    useJUnitPlatform()
 }
 
 processResources {

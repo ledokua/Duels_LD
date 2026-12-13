@@ -92,6 +92,37 @@ public class DuelsLdModClient implements ClientModInitializer {
                 }
             }));
 
+        // Tournament bracket: open = show the screen, otherwise only refresh it while it is open.
+        ClientPlayNetworking.registerGlobalReceiver(net.ledok.duels_ld.tournament.net.BracketSyncPayload.TYPE, (payload, context) ->
+            context.client().execute(() -> {
+                var view = net.ledok.duels_ld.tournament.BracketView.fromJson(payload.json());
+                if (context.client().screen instanceof BracketScreen screen) {
+                    screen.update(view);
+                } else if (payload.open()) {
+                    context.client().setScreen(new BracketScreen(view));
+                }
+            }));
+        ClientPlayNetworking.registerGlobalReceiver(net.ledok.duels_ld.tournament.net.BracketWarningPayload.TYPE, (payload, context) ->
+            context.client().execute(() -> {
+                if (context.client().screen instanceof BracketScreen screen) {
+                    screen.showWarning(payload);
+                }
+            }));
+
+        // Tournament admin panel: update it wherever it is showing (own screen or a host like Eden's Moderation);
+        // open = show Duels' own screen when no panel is up.
+        ClientPlayNetworking.registerGlobalReceiver(net.ledok.duels_ld.tournament.net.AdminSyncPayload.TYPE, (payload, context) ->
+            context.client().execute(() -> {
+                var view = net.ledok.duels_ld.tournament.AdminView.fromJson(payload.json());
+                TournamentAdminPanel panel = TournamentAdminPanel.instance();
+                if (panel.isShown()) {
+                    panel.update(view);
+                } else if (payload.open()) {
+                    context.client().setScreen(new TournamentAdminScreen(view));
+                }
+            }));
+
+        EdenModerationBridge.register();
         ArenaOverlayRenderer.register();
 
         // Static session state must not leak across servers; the next server re-syncs it.
@@ -99,6 +130,7 @@ public class DuelsLdModClient implements ClientModInitializer {
             MatchmakingScreen.resetSessionState();
             ArenaManagerScreen.resetSessionState();
             ArenaOverlayRenderer.clearSnapshot();
+            TournamentAdminPanel.resetSessionState();
         });
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {

@@ -105,6 +105,9 @@ public final class RankedRental {
     /** {@code /duel pick}: reopens the picker. False when the player has no pick phase running. */
     public static boolean reopen(ServerPlayer player) {
         ActiveMatch match = DuelManager.getMatch(player);
+        if (match instanceof ActiveDuel duel && duel.isTournament()) {
+            return TournamentRounds.reopenPicker(player, duel);
+        }
         return match != null && openPicker(player, match);
     }
 

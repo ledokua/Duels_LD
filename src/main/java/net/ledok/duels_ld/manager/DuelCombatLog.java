@@ -41,7 +41,7 @@ public final class DuelCombatLog {
         if (match.isWager()) {
             return cfg.wager;
         }
-        return match.isMatchmaking() || cfg.casual;
+        return match.isTournament() || match.isMatchmaking() || cfg.casual;
     }
 
     /** The fight begins: start recording every fighter still in it. */
@@ -53,11 +53,14 @@ public final class DuelCombatLog {
         for (UUID id : fighters) {
             list.add(new ArenasBridge.Fighter(id, match.getTeamOf(id) == 2 ? "B" : "A", match.getLentKit(id)));
         }
-        String kind = match.isWager() ? "wager" : match.isMatchmaking() ? "ranked" : "casual";
+        String kind = match.isWager() ? "wager" : match.isTournament() ? "tournament" : match.isMatchmaking() ? "ranked" : "casual";
         Component title = Component.translatable("duels_ld.combat_log.title." + kind,
             mode == DuelsApi.Mode.TWO_V_TWO ? "2v2" : "1v1");
         try {
-            match.setCombatLog(ArenasBridge.start(server, "duels:" + match.getMatchId(), title, list));
+            // A tournament series records each round on its own.
+            String key = "duels:" + match.getMatchId() + (match.isTournament() ? ":" + match.getTournament().round
+                + ":" + match.getTournament().records.size() : "");
+            match.setCombatLog(ArenasBridge.start(server, key, title, list));
         } catch (RuntimeException e) {
             DuelsLdMod.LOGGER.warn("[Duels] Couldn't start the combat log for match {}", match.getMatchId(), e);
         }

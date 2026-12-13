@@ -31,6 +31,9 @@ public final class RankedLevelSync {
 
     /** Whether this match evens out max health (ranked only). */
     static boolean applies(ActiveMatch match) {
+        if (match.isTournament()) {
+            return match.getTournament().levelSync();
+        }
         MatchmakingConfigManager.RankedLevelSyncConfig cfg = config();
         return cfg != null && cfg.enabled && match.isMatchmaking() && !match.isWager();
     }
@@ -52,7 +55,16 @@ public final class RankedLevelSync {
     }
 
     /** Evens the player's skill-tree max health out to the ranked level. Doesn't heal. */
+    /** The level max health is set from: the tournament's, else the ranked config's. */
+    static int levelFor(ActiveMatch match) {
+        return match.isTournament() ? match.getTournament().settings.level : config().level;
+    }
+
     static void apply(ServerPlayer player) {
+        apply(player, config().level);
+    }
+
+    static void apply(ServerPlayer player, int level) {
         AttributeInstance maxHealth = player == null ? null : player.getAttribute(Attributes.MAX_HEALTH);
         if (maxHealth == null) {
             return;
@@ -60,7 +72,7 @@ public final class RankedLevelSync {
         maxHealth.removeModifier(MODIFIER_ID);
         MatchmakingConfigManager.RankedLevelSyncConfig cfg = config();
         double own = ownSkillHealth(player);
-        double delta = Math.max(0, cfg.level) * cfg.healthPerSkillPoint - own;
+        double delta = Math.max(0, level) * cfg.healthPerSkillPoint - own;
         if (Math.abs(delta) > 1.0e-4) {
             maxHealth.addTransientModifier(new AttributeModifier(MODIFIER_ID, delta, AttributeModifier.Operation.ADD_VALUE));
         }
@@ -68,7 +80,7 @@ public final class RankedLevelSync {
             player.setHealth(player.getMaxHealth());
         }
         DuelsLdMod.LOGGER.info("[Duels] Ranked level sync: {} skill HP {} -> {} (level {}), max HP {}",
-            player.getGameProfile().getName(), own, own + delta, cfg.level, player.getMaxHealth());
+            player.getGameProfile().getName(), own, own + delta, level, player.getMaxHealth());
     }
 
     /** Takes the sync off again (any end path). */

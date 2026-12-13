@@ -1,5 +1,102 @@
 # Changelog
 
+## 1.11.0: tournaments (T1–T3, T5–T7), not tested in game yet
+
+### Auto-Mode and the bracket screen (T5, T6)
+
+- **Auto-Mode** (`launchMode auto`):
+  - The server starts the ready checks of pending matches itself: lowest round first, top to bottom, skipping players
+    busy elsewhere, up to `activeArenas` at once.
+  - After each match its arena rests for `breakSeconds` (60), and chat names the next pairing.
+  - Staff can still start any match by hand. That takes a resting arena if needed and cancels its break.
+  - `/duel tournament pause|resume`. It keeps running with no staff online.
+  - `launchMode`, `breakSeconds`, `activeArenas` and `arenas` can be changed while the tournament runs.
+- **Arena lock:** an arena is reserved when the ready check starts and taken when the match starts, both on the
+  server thread.
+- **Bracket screen** (`client/BracketScreen`, opened by `/duel tournament bracket`; `… chat` gives the chat view):
+  - dark single-elimination tree, with each match centered between its feeders and elbow lines between rounds;
+  - each match shows red names, score cells, a ✓ for the winner, its status ("Confirmation (Ns)", "In Progress
+    (Round X)", …) and kit icons during a fight;
+  - pan, zoom, My Match and Reset view;
+  - a header with the Auto-Mode state, break timers and Pause/Resume;
+  - live updates while it is open (`BracketSyncPayload` / `BracketViewPayload`).
+- **Staff menu** on a match: Start, Award A/B, Restart (locked once the winner has started the next match) and
+  Disqualify, each confirmed.
+- **Start Match double warning:**
+  - Warning 1/2 (yellow) gives the reason; warning 2/2 (red) keeps its buttons locked for 2 s.
+  - Its choices: Force Start, Grant Auto-Advance (BYE) or Assign Player Manually. The last two use
+    `Bracket.fillEmpty`, which voids the pairings that fed that slot.
+  - The server accepts the second step only within 2 minutes of its own warning to that staff member.
+  - Every confirmed action goes to the audit list.
+
+### Fair rounds (T2 leftovers)
+
+- Tournament fighters gain no XP for the whole series, between rounds too (mixin on `giveExperiencePoints` /
+  `giveExperienceLevels`).
+- **Own gear = copies** (LeDok's D3, 2026-12-13): with `ownGear` on, each round the fighters get fresh copies of their
+  own items, Trinkets included, while the originals wait in Eden's rental stash. At the end the copies go and the
+  untouched originals come back, so there is no wear and no used consumables, and a crash can't duplicate anything.
+  This needs Eden's `EdenRentalApi.beginOwnCopy` (requested from Eden_LD). Without it, own-gear rounds use the real
+  items as before.
+- One combat-log record per round stays (D4, 2026-12-13).
+- Spell Engine cooldowns are cleared at each round's countdown, so every round starts with all spells ready. This is
+  done by reflection, so there is no new dependency.
+
+### Tournament admin panel (T7)
+
+- **Where it shows:** in Eden's Moderation window as the section **Tournaments** (world group; needs Eden 1.3.162+).
+  Without it, `/duel tournament admin` opens Duels' own screen with the same panel (424 × 288).
+- **Header:** the tournament, its state, the entrants, and the buttons for each stage (create, open registration,
+  close and seed, pause/resume Auto-Mode, cancel with a confirm, bracket).
+- **Settings tab:**
+  - every setting grouped into sections, with switches, drop-downs and number fields, each with a hint;
+  - fields that can't change now are greyed out with the reason (started, "No progression", own gear, manual mode, …);
+  - a box listing what's wrong with the settings, the kit count, and "Save as defaults".
+- **Audit log and History tabs.**
+- **Rights:** the permission node `duels_ld.tournament.admin` (LeDok's LuckPerms) or op level 2. This applies to the
+  panel, the bracket's staff actions and the staff commands.
+- **Audit:** every audited tournament action also goes to Eden's Staff log, section Tournaments (`tournament.<verb>`).
+  Setting changes made while the tournament runs are audited too.
+- Duels compiles against Eden 1.3.162. Older Eden still works: there is no Moderation section and no staff-log copy.
+
+### First slice (T1–T3)
+
+LeDok's spec of 2026-12-12; plan and decisions in `docs/PLAN-tournament.md`. This slice has manual starts and
+commands only: no Auto-Mode, no bracket screen, no warning dialogs yet.
+
+- **Bracket** (`tournament/Bracket`, unit-tested):
+  - single elimination, sized to the next power of two, random seeding;
+  - BYEs spread over the bracket, never BYE vs BYE in round 1;
+  - BYE and forfeit cascades, so later rounds never stall;
+  - `reopen` is locked once the winner has started the next match.
+- **Settings** (`TournamentSettings`): every §1 option of the spec.
+  - Defaults are in `config/duels_ld/tournament.json`; each tournament keeps its own copy.
+  - Validation includes `bansPerPlayer × 2 ≤ kits − 1`.
+  - "No progression" forces the skill tree off and fixed HP.
+- **Storage:** one JSON file per tournament in `<world>/data/duels_ld/tournaments/`, written atomically after every
+  change. After a crash, series that were running go back to pending.
+- **Commands:** `/duel tournament`
+  - players: `join`, `leave`, `bracket`, `ready accept|decline`;
+  - staff: `create`, `settings`, `set`, `open`, `close`, `cancel`, `start <series> [force [reason]]`, `award`,
+    `restart`, `dq`;
+  - forced starts, awards, restarts and DQs go to the tournament's audit list.
+- **Series** (`SeriesRunner`):
+  - 60 s ready check through Eden click prompts, with chat links as the fallback;
+  - pre-capture guard: dead, falling, lava or fire, or hit by a player in the last 10 s;
+  - one free arena is locked per series;
+  - outcomes: one side doesn't accept = technical loss; neither accepts = double DQ and staff are told.
+- **Rounds** (`manager/TournamentRounds`): one duel per series, and the players stay in the arena between rounds.
+  - Bans and picks are blind, using Eden 1.3.159's ban picker and its allowed-kit list; a timeout gives a random kit.
+  - Each pick is lent with the tournament's skill-tree mode, and HP comes from the tournament level.
+  - A timeout is decided by HP %, then damage dealt, then 30 s of overtime with healing ×0.5 (`LivingEntityHealMixin`).
+  - A double KO or a full tie is replayed, at most `maxReplays` times in a row.
+  - Disconnect handling: instant loss or a reconnect timer.
+  - Each round has its own combat log record.
+  - Buffs are stashed once per series and given back at the end.
+- `EdenBridge`: ban picker, allowed kits, `keepSkillTree` per rental, rental end without the health reset, and click
+  prompts. These are detected at runtime and fall back to no bans and the full kit list.
+- Compiled against Eden 1.3.159.
+
 ## 1.10.0: ranked fairness: level sync and buff stash
 
 LeDok's decisions of 2026-11-19. Briefs: `Issues/2026-11-19-ranked-level-sync-FOR-DUELS.md` and

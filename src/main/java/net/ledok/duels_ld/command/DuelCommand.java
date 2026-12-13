@@ -223,6 +223,7 @@ public class DuelCommand {
 
     private static int reloadConfig(CommandContext<CommandSourceStack> context) {
         boolean ok = MatchmakingConfigManager.reload();
+        net.ledok.duels_ld.tournament.TournamentConfig.load();
         net.ledok.duels_ld.wager.WagerConfig.load();
         if (ok) {
             context.getSource().sendSuccess(() -> Component.translatable("duels_ld.command.config_reloaded").withStyle(ChatFormatting.GREEN), true);
