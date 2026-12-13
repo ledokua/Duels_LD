@@ -64,6 +64,41 @@ public final class Tournament {
         }
     }
 
+    /** A player staff blocked from (re)joining (1.15.0). */
+    public static final class Ban {
+        public UUID id;
+        public String name = "";
+        public long at;
+        /** Staff name, or "console". */
+        public String by = "";
+        public String reason = "";
+
+        public Ban() {
+        }
+
+        public Ban(UUID id, String name, long at, String by, String reason) {
+            this.id = id;
+            this.name = name;
+            this.at = at;
+            this.by = by;
+            this.reason = reason;
+        }
+    }
+
+    /** "You were removed" for a player who was offline when staff removed them; shown at their next login. */
+    public static final class KickNotice {
+        public UUID player;
+        public String reason = "";
+
+        public KickNotice() {
+        }
+
+        public KickNotice(UUID player, String reason) {
+            this.player = player;
+            this.reason = reason;
+        }
+    }
+
     public String id;
     public String name = "";
     public State state = State.DRAFT;
@@ -103,6 +138,15 @@ public final class Tournament {
     public List<Integer> remindersSent = new ArrayList<>();
     /** Placed players whose Eden mail reward was sent (1.14.0); the others with coins or items are still pending. */
     public List<UUID> mailed = new ArrayList<>();
+    /** Players staff removed and blocked from joining again (1.15.0); see {@link KickRule}. */
+    public List<Ban> banned = new ArrayList<>();
+    /**
+     * Arenas this tournament rents from the draw to the finish (1.16.0): normal duels, wagers and matchmaking skip
+     * them, and the tournament plays only on them. Empty = it rents nothing (plays on any free arena).
+     */
+    public List<String> rentedArenas = new ArrayList<>();
+    /** Removed players still to be told at their next login (1.15.0). */
+    public List<KickNotice> kickNotices = new ArrayList<>();
 
     public Tournament() {
     }

@@ -65,7 +65,7 @@ public final class TournamentAdminPanel {
         {"format", "maxParticipants", "minPlayers", "registrationMinutes", "bestOf", "thirdPlace"},
         {"launch", "launchMode", "breakSeconds", "activeArenas", "arenas"},
         {"progression", "progression", "includeSkillTree", "keepBuffs", "ownGear", "level", "hpMode", "damageMultiplier"},
-        {"bans", "bans", "bansPerPlayer", "banSeconds", "pickSeconds"},
+        {"bans", "bans", "bansPerPlayer", "bansCarryOver", "banSeconds", "pickSeconds"},
         {"timers", "readySeconds", "countdownSeconds", "roundSeconds", "overtimeSeconds", "overtimeHealing", "maxReplays"},
         {"disconnects", "disconnect", "reconnectSeconds"},
         {"rewards", "rewardCoins1", "rewardCoins2", "rewardCoins3", "rewardCoins4",
@@ -80,7 +80,7 @@ public final class TournamentAdminPanel {
     private static final float BAR_W = 6;
     private static final float HINT_SCALE = 0.75f;
 
-    public enum Tab { SETTINGS, AUDIT, HISTORY, SCHEDULE }
+    public enum Tab { SETTINGS, PLAYERS, AUDIT, HISTORY, SCHEDULE }
 
     private AdminView view = new AdminView();
     private boolean shown;
@@ -230,6 +230,13 @@ public final class TournamentAdminPanel {
         }
     }
 
+    /** Sends an action for a given tournament (the kick dialog keeps the one it was opened for). */
+    private static void sendFor(String tournament, String action, String key, String value) {
+        if (Minecraft.getInstance().getConnection() != null && ClientPlayNetworking.canSend(AdminActionPayload.TYPE)) {
+            ClientPlayNetworking.send(new AdminActionPayload(action, key, value, tournament == null ? "" : tournament));
+        }
+    }
+
     // ── Build ───────────────────────────────────────────────────────────────
 
     /** (Re)fills {@code node} from the current view, keeping the tab, scroll and a field being typed in. */
@@ -276,6 +283,7 @@ public final class TournamentAdminPanel {
         float innerW = w - BAR_W - 1;
         Flex content = switch (tab) {
             case SETTINGS -> settingsPage(t, innerW, focusKey, draft);
+            case PLAYERS -> playersPage(t, innerW);
             case AUDIT -> auditPage(t, innerW);
             case HISTORY -> historyPage(t, innerW);
             case SCHEDULE -> editing != null ? scheduleEditPage(t, innerW, entry(editing), focusKey, draft)
@@ -296,6 +304,7 @@ public final class TournamentAdminPanel {
     private Component tabLabel(Tab tab) {
         return switch (tab) {
             case SETTINGS -> Component.translatable(L + "tab.settings");
+            case PLAYERS -> Component.translatable(L + "tab.players", view.entrants.size());
             case AUDIT -> Component.translatable(L + "tab.audit", view.audit.size());
             case HISTORY -> Component.translatable(L + "tab.history", view.history.size());
             case SCHEDULE -> Component.translatable(L + "schedule.tab", view.schedule.size());
@@ -362,7 +371,7 @@ public final class TournamentAdminPanel {
 
         Flex line = Flex.row().gap(6).alignItems(Align.CENTER);
         line.sizing(Sizing.fixed(innerW), Sizing.fixed(lineH));
-        Component players = view.active ? Component.translatable(L + "entrants", view.entrants.size()) : Component.empty();
+        Component players = view.active ? playersSummary() : Component.empty();
         float playersW = font.width(players);
         if (view.active) {
             Component state = stateName(view.state);
@@ -374,7 +383,7 @@ public final class TournamentAdminPanel {
             line.item(badge(state, stateColor(t, view.state)));
             line.spacer();
             TextNode count = TextNode.of(players).color(t.inkMid()).shadow(false);
-            count.tooltip(this::entrantLines);
+            count.tooltip(Component.translatable(L + "players.hint"));
             line.item(count);
             line.item(add);
         } else {
@@ -432,20 +441,9 @@ public final class TournamentAdminPanel {
             .append(stateName(c.state).copy().withStyle(net.minecraft.ChatFormatting.GRAY));
     }
 
-    private List<Component> entrantLines() {
-        List<Component> lines = new ArrayList<>();
-        if (view.entrants.isEmpty()) {
-            lines.add(Component.translatable(L + "entrants.none"));
-            return lines;
-        }
-        int max = 30;
-        for (int i = 0; i < view.entrants.size() && i < max; i++) {
-            lines.add(Component.literal(view.entrants.get(i)));
-        }
-        if (view.entrants.size() > max) {
-            lines.add(Component.translatable(L + "entrants.more", view.entrants.size() - max));
-        }
-        return lines;
+    /** "8 players · 6 online" (players = signed up and not withdrawn). */
+    private Component playersSummary() {
+        return Component.translatable(L + "players.summary", view.entrants.size(), view.online);
     }
 
     private List<Button> lifecycleButtons(Theme t) {
@@ -1379,6 +1377,152 @@ public final class TournamentAdminPanel {
         }
         footer.item(save);
         return footer;
+    }
+
+    // ── Players (1.15.0) ────────────────────────────────────────────────────
+
+    /** Every signed-up player with an online dot, status and [Remove]; then the blocked players with [Unblock]. */
+    private Flex playersPage(Theme t, float innerW) {
+        Flex page = Flex.column().gap(2).padding(Insets.of(2, 2, 4, 2));
+        page.sizing(Sizing.fixed(innerW), Sizing.content());
+        float rowW = innerW - 4;
+        if (!view.active) {
+            page.item(wrapped(Component.translatable(L + "none"), t.inkDim(), rowW, 1f));
+            return page;
+        }
+        page.item(TextNode.of(playersSummary()).color(t.inkMid()).shadow(false));
+        if (view.players.isEmpty()) {
+            page.item(wrapped(Component.translatable(L + "entrants.none"), t.inkDim(), rowW, 1f));
+        }
+        for (AdminView.Player p : view.players) {
+            page.item(playerRow(t, rowW, p, false));
+        }
+        if (!view.blocked.isEmpty()) {
+            page.item(TextNode.of(Component.translatable(L + "players.blocked", view.blocked.size()))
+                .color(t.ink()).shadow(false));
+            for (AdminView.Player p : view.blocked) {
+                page.item(playerRow(t, rowW, p, true));
+            }
+        }
+        return page;
+    }
+
+    private Flex playerRow(Theme t, float rowW, AdminView.Player p, boolean blockedList) {
+        Font font = Minecraft.getInstance().font;
+        Flex row = Flex.row().gap(5).alignItems(Align.CENTER).padding(Insets.of(1, 3, 1, 5));
+        row.sizing(Sizing.fixed(rowW), Sizing.fixed(CTRL_H + 2));
+        row.backgroundFill(t.surfaceAlt());
+
+        Flex dot = Flex.row();
+        dot.sizing(Sizing.fixed(6), Sizing.fixed(6));
+        dot.backgroundBox(BoxStyle.fill(p.online ? t.success() : t.inkDim()).withRadius(3));
+        dot.tooltip(Component.translatable(L + (p.online ? "players.online" : "players.offline")));
+        row.item(dot);
+
+        Button action = null;
+        if (view.canKick) {
+            if (blockedList) {
+                action = button(t, Component.translatable(L + "players.unblock"), Kind.NORMAL,
+                    () -> sendFor(view.id, "unblock", p.id, ""));
+                action.tooltip(Component.translatable(L + "players.unblock.hint"));
+            } else if (p.status.isEmpty() || p.status.equals("in_match")) {
+                action = button(t, Component.translatable(L + "players.remove"), Kind.DANGER, () -> confirmKick(p, false));
+            } else if (p.status.equals("out") || p.status.equals("withdrawn")) {
+                // Already out: removing changes nothing, but staff may still keep them from joining again.
+                action = button(t, Component.translatable(L + "players.block"), Kind.NORMAL, () -> confirmKick(p, true));
+                action.tooltip(Component.translatable(L + "players.block.hint"));
+            }
+        }
+        Component status = p.status.isEmpty() || blockedList ? null
+            : Component.translatable(L + "players.status." + p.status);
+        float statusW = status == null ? 0 : font.width(status) + 13;
+        float actionW = action == null ? 0 : action.width() + 5;
+        float nameW = Math.max(30, rowW - 8 - 11 - statusW - actionW);
+        if (blockedList) {
+            // Name, then who blocked them and why, small.
+            MutableComponent who = Component.translatable(L + "players.blocked_by", p.by.isEmpty() ? "?" : p.by, time(p.at));
+            if (!p.reason.isEmpty()) {
+                who.append(" · ").append(p.reason);
+            }
+            Flex text = Flex.column().gap(0);
+            text.sizing(Sizing.fixed(nameW), Sizing.content());
+            text.item(TextNode.of(Component.literal(p.name)).color(t.ink()).shadow(false)
+                .maxWidth((int) nameW).ellipsis(true));
+            TextNode detail = TextNode.of(who).color(t.inkDim()).shadow(false).scale(HINT_SCALE)
+                .maxWidth((int) (nameW / HINT_SCALE)).ellipsis(true);
+            detail.tooltip(who);
+            text.item(detail);
+            row.item(text);
+        } else {
+            row.item(TextNode.of(Component.literal(p.name)).color(p.status.isEmpty() || p.status.equals("in_match")
+                ? t.ink() : t.inkDim()).shadow(false).maxWidth((int) nameW).ellipsis(true));
+        }
+        row.spacer();
+        if (status != null) {
+            row.item(badge(status, statusColor(t, p.status)));
+        }
+        if (action != null) {
+            row.item(action);
+        }
+        return row;
+    }
+
+    private static int statusColor(Theme t, String status) {
+        return switch (status) {
+            case "in_match" -> t.accent();
+            case "withdrawn", "blocked" -> t.danger();
+            default -> t.inkDim();
+        };
+    }
+
+    /**
+     * Remove (or, for a player already out, block): an optional reason and "Don't let them rejoin" (off by default).
+     * The tournament is fixed when the dialog opens, so switching the picker meanwhile can't redirect it.
+     */
+    private void confirmKick(AdminView.Player p, boolean blockOnly) {
+        VectorCanvas canvas = canvas();
+        if (canvas == null) {
+            return;
+        }
+        Theme t = theme();
+        String tournament = view.id;
+        boolean registration = "DRAFT".equals(view.state) || "REGISTRATION".equals(view.state);
+        float inner = 250;
+        Flex box = dialog(t, inner);
+        box.item(TextNode.of(Component.translatable(L + (blockOnly ? "kick.block_title" : "kick.title"), p.name))
+            .color(t.danger()).shadow(false).maxWidth((int) inner).ellipsis(true));
+        String what = blockOnly ? "kick.block_text" : registration ? "kick.text.registration" : "kick.text.running";
+        box.item(wrapped(Component.translatable(L + what, p.name), t.ink(), inner, 1f));
+        if (!blockOnly && "in_match".equals(p.status)) {
+            box.item(wrapped(Component.translatable(L + "kick.text.in_match"), t.warning(), inner, 1f));
+        }
+        if (!blockOnly && !p.online) {
+            box.item(wrapped(Component.translatable(L + "kick.text.offline"), t.inkMid(), inner, HINT_SCALE));
+        }
+        TextField reason = new TextField(inner, "", s -> {
+        });
+        reason.hint(Component.translatable(L + "kick.reason").getString());
+        reason.maxLength(200);
+        reason.size(inner, CTRL_H);
+        box.item(reason);
+        Toggle block = new Toggle(inner, Component.translatable(L + "kick.no_rejoin"), blockOnly, v -> {
+        });
+        block.sizing(Sizing.fixed(inner), Sizing.fixed(12));
+        if (!blockOnly) {
+            box.item(block);
+        }
+        Modal[] modal = new Modal[1];
+        Flex buttons = Flex.row().gap(6).justify(Justify.END);
+        buttons.sizing(Sizing.fill(), Sizing.content());
+        Button keep = button(t, Component.translatable(L + "cancel.keep"), Kind.NORMAL, () -> modal[0].close());
+        buttons.item(keep);
+        buttons.item(button(t, Component.translatable(L + (blockOnly ? "players.block" : "players.remove")), Kind.DANGER, () -> {
+            modal[0].close();
+            sendFor(tournament, blockOnly || block.value() ? "kick_block" : "kick", p.id, reason.text().trim());
+        }));
+        box.item(buttons);
+        modal[0] = Modal.open(canvas, box);
+        canvas.focus(reason);
     }
 
     // ── Audit and history ───────────────────────────────────────────────────

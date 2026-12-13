@@ -19,9 +19,10 @@ import java.util.UUID;
 
 /**
  * Registration notices (LeDok 2026-12-13); the delayed login step also retries pending mail rewards
- * ({@link TournamentMail}). Notices: when registration opens, 60/15/5 minutes before it ends, and a few seconds
- * after login. Each is a chat line with [Join] for that tournament plus a toast, and goes only to players who aren't
- * in a tournament yet ({@link TournamentManager#of}).
+ * ({@link TournamentMail}) and tells players staff removed while they were offline (1.15.0). Notices: when
+ * registration opens, 60/15/5 minutes before it ends, and a few seconds after login. Each is a chat line with [Join]
+ * for that tournament plus a toast, and goes only to players who aren't in a tournament yet
+ * ({@link TournamentManager#of}) and not blocked from that one ({@link KickRule}).
  */
 final class TournamentNotices {
     /** About 5 s after joining (not inside the join event). */
@@ -59,9 +60,10 @@ final class TournamentNotices {
             ServerPlayer player = server.getPlayerList().getPlayer(e.getKey());
             if (player == null) continue;
             TournamentMail.onLogin(server, player); // pending place rewards
+            TournamentManager.deliverKickNotices(player); // removed by staff while offline
             if (!eligible(player)) continue;
             for (Tournament t : TournamentManager.inRegistration()) {
-                notice(player, t, Kind.LOGIN);
+                if (!KickRule.isBanned(t, player.getUUID())) notice(player, t, Kind.LOGIN);
             }
         }
     }
@@ -75,7 +77,7 @@ final class TournamentNotices {
     static void opened(MinecraftServer server, Tournament t) {
         Component plain = tr("announce.open", t.displayName(), "Bo" + t.settings.bestOf, limit(t)).withStyle(ChatFormatting.GOLD);
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-            if (eligible(p)) {
+            if (eligible(p) && !KickRule.isBanned(t, p.getUUID())) {
                 notice(p, t, Kind.OPEN);
             } else {
                 p.sendSystemMessage(plain);
@@ -90,7 +92,7 @@ final class TournamentNotices {
         t.remindersSent.addAll(due);
         TournamentManager.saveNow(t);
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-            if (eligible(p)) notice(p, t, Kind.REMINDER);
+            if (eligible(p) && !KickRule.isBanned(t, p.getUUID())) notice(p, t, Kind.REMINDER);
         }
     }
 

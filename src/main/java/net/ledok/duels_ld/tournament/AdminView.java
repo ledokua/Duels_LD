@@ -22,7 +22,16 @@ public final class AdminView {
     public String name = "";
     /** {@link Tournament.State} name. */
     public String state = "";
+    /** Names of the signed-up players who haven't withdrawn. */
     public List<String> entrants = new ArrayList<>();
+    /** Every signed-up player of the selected tournament, in sign-up order (1.15.0, the Players tab). */
+    public List<Player> players = new ArrayList<>();
+    /** Players blocked from joining again (1.15.0). */
+    public List<Player> blocked = new ArrayList<>();
+    /** Of {@link #entrants}: online now. */
+    public int online;
+    /** Players can be removed now (DRAFT, REGISTRATION, RUNNING, PAUSED). */
+    public boolean canKick;
     /** Every setting, in order, with its type, value and whether it can be changed now. */
     public List<Field> fields = new ArrayList<>();
     /** Reward items per place (index 0 = place 1), each an item stack as JSON ({@link RewardItems}). */
@@ -57,6 +66,19 @@ public final class AdminView {
         public List<String> problems = new ArrayList<>();
         /** Reward items per place, as {@link AdminView#rewardItems}. */
         public List<List<String>> rewardItems = new ArrayList<>();
+    }
+
+    public static final class Player {
+        /** UUID as text (the panel's kick/unblock key). */
+        public String id = "";
+        public String name = "";
+        public boolean online;
+        /** {@link KickRule#status}: blocked, withdrawn, in_match, out, or "" (still in). */
+        public String status = "";
+        /** Blocked list only: who blocked them, why, when. */
+        public String by = "";
+        public String reason = "";
+        public long at;
     }
 
     public static final class Choice {

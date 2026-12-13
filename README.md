@@ -16,6 +16,7 @@ Fabric (1.21.1) mod that adds matchmade PvP battles in arenas: 1v1/2v2 queues, E
 1. WorldEdit-style `pos1`/`pos2` bounds per arena.
 2. Multiple team spawns per team with captured facing (yaw/pitch); a random spawn is chosen per match.
 3. Arena is locked while active; players are teleported back after the match.
+   While a tournament runs, the arenas it rents (its arena list, else `activeArenas` arenas) take no other duels (1.16.0).
 4. Players who leave the arena bounds are returned to their spawn, and take a configurable HP + match-point penalty (deters using out-of-bounds to escape to spawn).
 5. Selection **wand** with a live block overlay and shift+scroll mode switching (bounds / spawns), plus a shift+RMB arena selection/rename screen.
 6. `/duel arena gui` opens an arena manager screen; `/duel arena info <name>` prints a readiness summary.
@@ -126,6 +127,13 @@ Semifinalists count as in until the end.
 - `/duel tournament bracket [id]` opens the bracket screen (default: your own tournament, else the newest). With
   several open, the header has a switcher. `/duel tournament chat [id]` shows the chat version.
 - `/duel tournament ready accept|decline`
+- `/duel tournament watch <match> [id]` and `unwatch` (1.17.0): watch a running match in spectator mode, inside the
+  arena's bounds. The bracket screen's match menu and the "match has begun" chat line have a [Watch] button too.
+  - It is refused in a duel, a queue, a ready check of your own, a dungeon/raid or other BusyLib activity, while dead
+    or while riding.
+  - Where you stood and your game mode are saved to `<world>/data/duels_ld/spectators/<uuid>.json`. You go back on
+    `unwatch`, when the match ends, at server stop, or 1 s after your next login (after a disconnect or a crash).
+  - While watching you can't queue, take wagers or join a tournament. Your own tournament match takes you out first.
 - With Eden 1.3.163+, each open tournament is a card in the hub's Activities tab (Register / Leave / Ready / Bracket).
   Home shows a card while registration is open and when your match is ready.
 - Players who aren't in a tournament get a notice with [Join] and a toast in these cases:
@@ -141,11 +149,23 @@ Semifinalists count as in until the end.
 - `/duel tournament [id] rewarditem <1-4> add|clear`: add a copy of the held item to a place's reward, or clear them
 - `/duel tournament [id] start <match> [force [reason]]`, `award <match> <a|b> [reason]`, `restart <match>`,
   `dq <player>`
+- `/duel tournament [id] kick <player> [block] [reason]` and `unblock <player>` (1.15.0): remove an entrant, online
+  or offline, picked by entrant name.
+  - In a draft or during registration the sign-up is removed. After registration closed it is a technical loss of
+    the current pairing, and the player is out. A finished or cancelled tournament refuses it.
+  - `block` keeps them from joining that tournament again (also from being put into an empty slot) until `unblock`.
+  - The player gets "You were removed from tournament …" plus the reason: at once, or about 5 s after their next
+    login. Each kick goes to the tournament's audit list and Eden's staff log (`tournament.kick`).
 - The id (`t3`) goes first. Without it, these work only when exactly one tournament is open; `dq` then uses the
-  player's own tournament.
+  player's own tournament, and `kick`/`unblock` the open tournament that lists that name.
+- The admin panel's **Players** tab lists every entrant: an online dot, a status (withdrawn, out, in match) and
+  [Remove], which asks for an optional reason and "Don't let them rejoin". Blocked players are listed below it with
+  [Unblock]. The header shows "8 players · 6 online".
 
 **Notable settings:**
 - `minPlayers`: a hand-run tournament can't be closed with fewer entrants.
+- `bansCarryOver` (1.17.0, default on): bans stay for the whole series for both players, and at least 3 kits always
+  stay. Off: every round starts with no bans.
 - **Rewards (1.14.0):**
   - `rewardCoins1..4` (LC) and up to 27 reward items per place go by Eden mail at the finish (Eden 1.3.165+ with
     Economy_LD). Online and offline players both get them, and a shared 3rd gives place 3's to both.

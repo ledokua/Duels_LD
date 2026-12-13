@@ -12,6 +12,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -38,7 +39,8 @@ public final class BracketSync {
     /** Something changed that didn't go through a save (kits lent): push at the next second. */
     private static boolean dirty;
 
-    private record Live(int round, String kitA, String iconA, String kitB, String iconB) {
+    /** icon: item id (older clients); stack: the icon stack as JSON ({@link RewardItems}), so its look survives. */
+    private record Live(int round, String kitA, String iconA, String stackA, String kitB, String iconB, String stackB) {
     }
 
     private record Pending(String tournament, String series, long at, List<String> options) {
@@ -141,10 +143,26 @@ public final class BracketSync {
         ServerPlayNetworking.send(player, new BracketSyncPayload(open, build(t, player).toJson()));
     }
 
-    /** A round's kits were lent: the match box shows them. */
-    public static void onRoundLive(TournamentRound run, String kitA, String iconA, String kitB, String iconB) {
-        LIVE.put(SeriesKey.of(run.tournamentId, run.seriesId), new Live(run.round, kitA, iconA, kitB, iconB));
+    /** Something shown changed without a save (spectator counts): push at the next second. */
+    static void markDirty() {
         dirty = true;
+    }
+
+    /** A round's kits were lent: the match box shows them. */
+    public static void onRoundLive(MinecraftServer server, TournamentRound run, String kitA, ItemStack iconA, String kitB,
+                                   ItemStack iconB) {
+        LIVE.put(SeriesKey.of(run.tournamentId, run.seriesId), new Live(run.round, kitA, itemId(iconA),
+                stackJson(server, iconA), kitB, itemId(iconB), stackJson(server, iconB)));
+        dirty = true;
+    }
+
+    private static String itemId(ItemStack stack) {
+        return stack.isEmpty() ? "" : net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+    }
+
+    private static String stackJson(MinecraftServer server, ItemStack stack) {
+        String json = RewardItems.encode(stack, server.registryAccess());
+        return json == null ? "" : json;
     }
 
     static void onSeriesOver(String seriesKey) {
@@ -220,6 +238,9 @@ public final class BracketSync {
         m.arena = s.arena == null ? "" : s.arena;
         m.canRestart = !t.state.isOver() && t.bracket.canReopen(s) && (s.isStarted() || s.isCompleted());
         Live live = LIVE.get(SeriesKey.of(t, s));
+        if (s.status == Series.Status.IN_PROGRESS || s.status == Series.Status.PICKING) {
+            m.spectators = TournamentSpectate.count(t.id, s.id);
+        }
         if (s.status == Series.Status.IN_PROGRESS) {
             m.liveRound = live != null ? live.round : Math.max(1, s.rounds.size() + 1);
         }
@@ -245,6 +266,7 @@ public final class BracketSync {
         if (live != null && s.status == Series.Status.IN_PROGRESS) {
             out.kit = side == Series.SIDE_A ? live.kitA : live.kitB;
             out.kitIcon = side == Series.SIDE_A ? live.iconA : live.iconB;
+            out.kitIconStack = side == Series.SIDE_A ? live.stackA : live.stackB;
         }
         return out;
     }
@@ -252,6 +274,15 @@ public final class BracketSync {
     // ---- staff actions ----
 
     private static void onAction(ServerPlayer player, BracketActionPayload p) {
+        if (p.action().equals("watch")) {
+            // Anyone may watch (1.17.0); everything else here is staff only.
+            Tournament watched = TournamentManager.get(p.tournament());
+            if (watched == null) watched = TournamentManager.get(WATCHERS.get(player.getUUID()));
+            TournamentManager.Result r = TournamentSpectate.watch(player, watched, p.series());
+            player.sendSystemMessage(r.message().copy().withStyle(r.ok() ? ChatFormatting.GREEN : ChatFormatting.RED));
+            if (r.ok()) player.closeContainer();
+            return;
+        }
         if (!StaffRights.isStaff(player)) return;
         MinecraftServer server = player.server;
         // The tournament on the screen; older clients don't send it: the one this player watches.

@@ -463,7 +463,7 @@ public class BracketScreen extends DuelsScreen {
         CanvasGroup group = CanvasGroup.create();
         float x = r.x(), y = r.y();
         group.add(TextNode.of(m.id).color(CAPTION).shadow(false).scale(0.7f).at(x + 1, y - CAPTION_H + 2));
-        group.add(TextNode.of(statusLabel(m)).color(statusColor(m.status)).shadow(false).scale(0.7f)
+        group.add(TextNode.of(statusLabel(m)).color(isBye(m) ? SLOT_DIM : statusColor(m.status)).shadow(false).scale(0.7f)
             .align(TextNode.Align.RIGHT).at(x + BOX_W - 1, y - CAPTION_H + 2));
 
         RoundedBox box = RoundedBox.of(x, y, BOX_W, BOX_H).style(styleFor(m.id));
@@ -487,7 +487,9 @@ public class BracketScreen extends DuelsScreen {
             group.add(Shapes.rect(x + 1, innerY, BOX_W - SCORE_W - 1, innerH).fill(ROW_WIN));
         }
         group.add(Shapes.rect(x + BOX_W - SCORE_W, innerY, SCORE_W - 1, innerH).fill(SCORE_BG));
-        if (filled) {
+        // A BYE pairing was never played: no score and no record, only the ✓ for who goes on.
+        boolean byePairing = isBye(m);
+        if (filled && !byePairing) {
             group.add(TextNode.of(String.valueOf(s.score)).color(won ? SCORE_WIN : SCORE).shadow(false)
                 .align(TextNode.Align.CENTER).at(x + BOX_W - SCORE_W / 2 - 0.5f, rowY + 3));
         }
@@ -503,7 +505,7 @@ public class BracketScreen extends DuelsScreen {
             group.add(Icons.check(8, CHECK).at(nameRight - 8, rowY + 2.5f));
             nameRight -= 10;
         }
-        if (filled && !s.record.isEmpty()) {
+        if (filled && !byePairing && !s.record.isEmpty()) {
             // Rounds won–lost over the tournament: tiny and dim, left of the score.
             float recordW = Minecraft.getInstance().font.width(s.record) * RECORD_SCALE;
             group.add(TextNode.of(s.record).color(RECORD).shadow(false).scale(RECORD_SCALE)
@@ -529,17 +531,38 @@ public class BracketScreen extends DuelsScreen {
             .ellipsis(true).at(nameX, rowY + 3));
     }
 
+    /** Decided by a BYE (nobody played it). */
+    private static boolean isBye(BracketView.Match m) {
+        return "COMPLETED".equals(m.status) && "bye".equals(m.reason);
+    }
+
+    /** Decoded kit icon stacks (the spell book with its look), by their JSON. */
+    private static final Map<String, ItemStack> ICON_STACKS = new HashMap<>();
+
     @Nullable
     private static ItemStackNode kitIcon(BracketView.Side s, float x, float y) {
-        if (s.kitIcon.isEmpty()) {
+        ItemStack stack = ItemStack.EMPTY;
+        if (s.kitIconStack != null && !s.kitIconStack.isEmpty()) {
+            if (ICON_STACKS.size() > 64) {
+                ICON_STACKS.clear();
+            }
+            stack = ICON_STACKS.computeIfAbsent(s.kitIconStack, json -> {
+                var connection = Minecraft.getInstance().getConnection();
+                return connection == null ? ItemStack.EMPTY
+                    : net.ledok.duels_ld.tournament.RewardItems.decode(json, connection.registryAccess());
+            });
+        }
+        if (stack.isEmpty() && !s.kitIcon.isEmpty()) {
+            ResourceLocation id = ResourceLocation.tryParse(s.kitIcon);
+            Item item = id == null ? null : BuiltInRegistries.ITEM.getOptional(id).orElse(null);
+            if (item != null && item != Items.AIR) {
+                stack = new ItemStack(item);
+            }
+        }
+        if (stack.isEmpty()) {
             return null;
         }
-        ResourceLocation id = ResourceLocation.tryParse(s.kitIcon);
-        Item item = id == null ? null : BuiltInRegistries.ITEM.getOptional(id).orElse(null);
-        if (item == null || item == Items.AIR) {
-            return null;
-        }
-        ItemStackNode node = ItemStackNode.of(new ItemStack(item), x, y, 10).decorations(false).stackTooltip(false);
+        ItemStackNode node = ItemStackNode.of(stack, x, y, 10).decorations(false).stackTooltip(false);
         if (!s.kit.isEmpty()) {
             node.tooltip(Component.translatable("duels_ld.tournament.screen.tip.kit", kitName(s.kit)));
         }
@@ -563,6 +586,9 @@ public class BracketScreen extends DuelsScreen {
     }
 
     private static Component statusLabel(BracketView.Match m) {
+        if (isBye(m)) {
+            return Component.translatable("duels_ld.tournament.screen.status.bye");
+        }
         return switch (m.status) {
             case "CONFIRMING" -> Component.translatable("duels_ld.tournament.screen.status.confirming", m.readySecondsLeft);
             case "IN_PROGRESS" -> Component.translatable("duels_ld.tournament.screen.status.in_progress", Math.max(1, m.liveRound));
@@ -586,7 +612,7 @@ public class BracketScreen extends DuelsScreen {
         List<Component> lines = new ArrayList<>();
         lines.add(Component.translatable("duels_ld.tournament.screen.menu.title", m.id, matchName(m)));
         for (BracketView.Side s : List.of(m.a, m.b)) {
-            if (playable(s) && !s.record.isEmpty()) {
+            if (playable(s) && !isBye(m) && !s.record.isEmpty()) {
                 lines.add(Component.translatable("duels_ld.tournament.screen.tip.record", s.name, s.record)
                     .withStyle(ChatFormatting.GRAY));
             }
@@ -604,8 +630,14 @@ public class BracketScreen extends DuelsScreen {
                 m.a.kit.isEmpty() ? "?" : kitName(m.a.kit), m.b.kit.isEmpty() ? "?" : kitName(m.b.kit))
                 .withStyle(ChatFormatting.GRAY));
         }
+        if (m.spectators > 0) {
+            lines.add(Component.translatable("duels_ld.tournament.screen.tip.spectators", m.spectators)
+                .withStyle(ChatFormatting.GRAY));
+        }
         if (view.staff) {
             lines.add(Component.translatable("duels_ld.tournament.screen.tip.staff").withStyle(ChatFormatting.DARK_GRAY));
+        } else if (isLive(m)) {
+            lines.add(Component.translatable("duels_ld.tournament.screen.tip.watch").withStyle(ChatFormatting.DARK_GRAY));
         }
         return lines;
     }
@@ -940,12 +972,14 @@ public class BracketScreen extends DuelsScreen {
             boolean click = pressed && moved < 3 && button == 0 && x > -1e5f;
             pressed = false;
             panning = false;
-            if (click && view.staff && !overResults(x, y)) {
+            if (click && !overResults(x, y)) {
                 float[] p = toWorld(x, y);
                 String id = matchAt(p[0], p[1]);
                 BracketView.Match m = id == null ? null : match(id);
-                if (m != null) {
+                if (m != null && view.staff) {
                     openActions(m);
+                } else if (m != null && isLive(m)) {
+                    openWatch(m); // everyone may watch a running match
                 }
             }
         }
@@ -1021,6 +1055,9 @@ public class BracketScreen extends DuelsScreen {
         Modal[] modal = new Modal[1];
         Runnable close = () -> modal[0].close();
 
+        if (isLive(m)) {
+            box.item(watchButton(m, inner, close));
+        }
         if (!"COMPLETED".equals(m.status)) {
             box.item(button(Component.translatable("duels_ld.tournament.screen.menu.start"), inner, 18, T.accentDark, T.accent, T.accent,
                 () -> {
@@ -1065,6 +1102,36 @@ public class BracketScreen extends DuelsScreen {
                         () -> sendAction("dq", m.id, which, ""));
                 }));
         }
+        box.item(button(Component.translatable("duels_ld.tournament.screen.menu.close"), inner, 18, T.panel, T.accent, T.hairline, close));
+        modal[0] = Modal.open(canvas, box);
+        modal[0].closeOnClickOutside(true);
+    }
+
+    /** Being fought now (spectators can join). */
+    private static boolean isLive(BracketView.Match m) {
+        return "IN_PROGRESS".equals(m.status) || "PICKING".equals(m.status);
+    }
+
+    private Button watchButton(BracketView.Match m, float inner, Runnable close) {
+        Button watch = button(Component.translatable("duels_ld.tournament.screen.menu.watch"), inner, 18,
+            T.accentDark, T.accent, T.accent, () -> {
+                close.run();
+                sendAction("watch", m.id, 0, "");
+            });
+        watch.tooltip(Component.translatable("duels_ld.tournament.screen.menu.watch.hint"));
+        return watch;
+    }
+
+    /** Players' menu for a running match: [Watch] and [Close]. */
+    private void openWatch(BracketView.Match m) {
+        float inner = 200;
+        Flex box = dialog(inner + 20, DIALOG_BG, DIALOG_BORDER);
+        box.item(text(Component.translatable("duels_ld.tournament.screen.menu.title", m.id, matchName(m)), DIALOG_INK));
+        box.item(WagerUi.wrapped(Component.translatable("duels_ld.tournament.screen.menu.vs", sideName(m.a), sideName(m.b))
+            .append(Component.literal("  ·  ")).append(statusLabel(m)), DIALOG_DIM, inner));
+        Modal[] modal = new Modal[1];
+        Runnable close = () -> modal[0].close();
+        box.item(watchButton(m, inner, close));
         box.item(button(Component.translatable("duels_ld.tournament.screen.menu.close"), inner, 18, T.panel, T.accent, T.hairline, close));
         modal[0] = Modal.open(canvas, box);
         modal[0].closeOnClickOutside(true);

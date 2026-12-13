@@ -3,7 +3,6 @@ package net.ledok.duels_ld.tournament;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.ledok.duels_ld.DuelsLdMod;
 import net.ledok.duels_ld.integration.EdenBridge;
-import net.ledok.duels_ld.manager.ActivityManager;
 import net.ledok.duels_ld.manager.ArenaManager;
 import net.ledok.duels_ld.manager.DuelManager;
 import net.minecraft.ChatFormatting;
@@ -150,12 +149,17 @@ public final class SeriesRunner {
             ServerPlayer p = server.getPlayerList().getPlayer(id);
             if (p == null) {
                 if (!out.contains(Problem.OFFLINE)) out.add(Problem.OFFLINE);
-            } else if (DuelManager.isInDuel(p) || ActivityManager.isPlayerBusy(id) || isInCheck(id, SeriesKey.of(t, s))) {
+            } else if (DuelManager.isInDuel(p) || TournamentSpectate.busyElsewhere(id) || isInCheck(id, SeriesKey.of(t, s))) {
                 if (!out.contains(Problem.BUSY)) out.add(Problem.BUSY);
             }
         }
-        if (freeArena(t.settings, true) == null) out.add(Problem.NO_ARENA);
+        if (freeArena(t, true) == null) out.add(Problem.NO_ARENA);
         return out;
+    }
+
+    /** The player is in any ready check now. */
+    static boolean isInAnyCheck(UUID player) {
+        return isInCheck(player, "");
     }
 
     /** The player is in a ready check of another series, in any tournament. */
@@ -175,13 +179,21 @@ public final class SeriesRunner {
      * first.
      */
     @Nullable
-    static ArenaManager.Arena freeArena(TournamentSettings settings, boolean breaksToo) {
+    static ArenaManager.Arena freeArena(Tournament t, boolean breaksToo) {
+        TournamentSettings settings = t.settings;
         List<ArenaManager.Arena> candidates = new ArrayList<>();
         List<ArenaManager.Arena> resting = new ArrayList<>();
         Map<String, Break> breaks = breaks();
         for (ArenaManager.Arena arena : ArenaManager.listArenas()) {
             if (ArenaManager.isActive(arena.name) || RESERVED.containsKey(arena.name) || !ArenaManager.isReadyFor(arena, 1)) continue;
-            if (settings.arenas != null && !settings.arenas.isEmpty() && !settings.arenas.contains(arena.name)) continue;
+            if (!t.rentedArenas.isEmpty()) {
+                // A tournament that rents arenas plays only on its own.
+                if (!t.rentedArenas.contains(arena.name)) continue;
+            } else {
+                if (settings.arenas != null && !settings.arenas.isEmpty() && !settings.arenas.contains(arena.name)) continue;
+                Tournament renter = TournamentManager.rentedBy(arena.name);
+                if (renter != null && renter != t) continue;
+            }
             if (breaks.containsKey(arena.name)) {
                 resting.add(arena);
             } else {
@@ -199,7 +211,7 @@ public final class SeriesRunner {
      * may take an arena that is resting: that cancels its break (spec §4). False when no arena is free.
      */
     static boolean startReadyCheck(MinecraftServer server, Tournament t, Series s, boolean manual) {
-        ArenaManager.Arena arena = freeArena(t.settings, manual);
+        ArenaManager.Arena arena = freeArena(t, manual);
         if (arena == null) return false;
         BREAKS.remove(arena.name);
         Ready ready = new Ready(t.id, s.id, System.currentTimeMillis() + Math.max(10, t.settings.readySeconds) * 1000L, arena.name);
@@ -316,7 +328,7 @@ public final class SeriesRunner {
         ArenaManager.Arena arena = ArenaManager.getArena(ready.arena);
         if (arena == null || ArenaManager.isActive(arena.name)) {
             RESERVED.remove(ready.arena, ready.key);
-            arena = freeArena(t.settings, true);
+            arena = freeArena(t, true);
         }
         List<ArenaManager.SpawnPoint> spawnA = arena == null ? List.of() : ArenaManager.pickSpawns(arena, 1, 1);
         List<ArenaManager.SpawnPoint> spawnB = arena == null ? List.of() : ArenaManager.pickSpawns(arena, 2, 1);
@@ -333,6 +345,7 @@ public final class SeriesRunner {
         BREAKS.remove(arena.name);
         ArenaManager.markActive(arena.name);
         for (ServerPlayer p : List.of(a, b)) {
+            TournamentSpectate.stopFor(server, p); // watching another match: back to their spot first
             p.closeContainer();
             p.stopRiding();
         }
@@ -353,7 +366,7 @@ public final class SeriesRunner {
         }
         server.getPlayerList().broadcastSystemMessage(tr("announce.started", TournamentManager.matchLabel(t, s), t.nameOf(s.a),
                         t.nameOf(s.b), arena.name)
-                .withStyle(ChatFormatting.YELLOW), false);
+                .withStyle(ChatFormatting.YELLOW).append(" ").append(TournamentSpectate.watchButton(t, s)), false);
     }
 
     // ---- Auto-Mode (spec §4) ----
@@ -380,7 +393,8 @@ public final class SeriesRunner {
             for (UUID id : new UUID[]{s.a, s.b}) {
                 ServerPlayer p = server.getPlayerList().getPlayer(id);
                 // Busy anywhere, also in another tournament's ready check (one player never gets two pairings).
-                if (p != null && (DuelManager.isInDuel(p) || ActivityManager.isPlayerBusy(id) || isInCheck(id, key))) {
+                // Watching another match doesn't count: they are taken out when their own starts.
+                if (p != null && (DuelManager.isInDuel(p) || TournamentSpectate.busyElsewhere(id) || isInCheck(id, key))) {
                     free = false;
                 }
             }
@@ -405,7 +419,7 @@ public final class SeriesRunner {
         int active = activeCount(t);
         while (active < Math.max(1, t.settings.activeArenas)) {
             Series next = nextAuto(server, t);
-            if (next == null || freeArena(t.settings, false) == null) return;
+            if (next == null || freeArena(t, false) == null) return;
             if (!startReadyCheck(server, t, next, false)) return;
             TournamentManager.saveNow(t);
             server.getPlayerList().broadcastSystemMessage(Component.translatable("duels_ld.tournament.auto.started",

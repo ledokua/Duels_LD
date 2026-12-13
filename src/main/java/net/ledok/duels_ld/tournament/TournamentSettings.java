@@ -57,6 +57,8 @@ public final class TournamentSettings {
 
     public boolean bans = true;
     public int bansPerPlayer = 1;
+    /** Bans stay for the whole series, for both players (at least 3 kits always stay); off = each round starts fresh. */
+    public boolean bansCarryOver = true;
     public int banSeconds = 20;
     public int pickSeconds = 20;
 
@@ -230,6 +232,7 @@ public final class TournamentSettings {
         c.level = level;
         c.bans = bans;
         c.bansPerPlayer = bansPerPlayer;
+        c.bansCarryOver = bansCarryOver;
         c.banSeconds = banSeconds;
         c.pickSeconds = pickSeconds;
         c.hpMode = hpMode;

@@ -219,6 +219,8 @@ public class ArenaManager {
         List<Arena> candidates = new ArrayList<>();
         for (Arena arena : arenas.values()) {
             if (isActive(arena.name)) continue;
+            // Rented by a running tournament (1.16.0): no normal duels, wagers or matchmaking there.
+            if (net.ledok.duels_ld.tournament.TournamentManager.rentedBy(arena.name) != null) continue;
             if (teamSize == 1) {
                 if (arena.team1Spawns.size() >= 1 && arena.team2Spawns.size() >= 1) {
                     candidates.add(arena);

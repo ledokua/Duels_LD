@@ -12,6 +12,7 @@ import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.BossEvent;
+import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -65,7 +66,9 @@ final class TournamentRounds {
         duel.setCountdown(true);
         run.bans.clear();
         run.bansDone.clear();
-        run.banned.clear();
+        // Carry-over: the series' bans stay locked for both players; per round: a fresh start.
+        if (!s.bansCarryOver) run.banned.clear();
+        run.bansThisRound = 0;
         run.deathTick.clear();
         run.overtime = false;
         duel.getSettings().setDurationSeconds(s.roundSeconds);
@@ -76,7 +79,17 @@ final class TournamentRounds {
         }
         run.kits = !s.ownGear && EdenBridge.rentalAvailable() && !EdenBridge.rentalPresets(s.level).isEmpty();
         tell(server, run, tr("start", run.round, run.scoreA, run.scoreB).withStyle(ChatFormatting.GOLD));
-        if (run.kits && s.bans && s.bansPerPlayer > 0 && EdenBridge.tournamentPicksAvailable()) {
+        boolean banPhase = run.kits && s.bans && s.bansPerPlayer > 0 && EdenBridge.tournamentPicksAvailable();
+        if (banPhase) {
+            int left = allowed(run).size();
+            run.bansThisRound = net.ledok.duels_ld.tournament.BanRule.bansThisRound(s.bansPerPlayer, left, s.bansCarryOver);
+            if (run.bansThisRound == 0) {
+                // Carry-over keeps at least 3 kits: too few left for another ban.
+                tell(server, run, tr("no_bans", left).withStyle(ChatFormatting.LIGHT_PURPLE));
+                banPhase = false;
+            }
+        }
+        if (banPhase) {
             startBans(server, duel);
         } else if (run.kits) {
             startPicks(server, duel);
@@ -145,8 +158,10 @@ final class TournamentRounds {
         long remaining = run.phaseEndsAt - System.currentTimeMillis();
         if (remaining <= 0) return false;
         UUID id = player.getUUID();
+        // Carry-over: kits banned earlier in the series aren't offered again.
+        List<String> offer = run.settings.bansCarryOver && !run.banned.isEmpty() ? allowed(run) : null;
         boolean opened = EdenBridge.openBanPicker(player, run.settings.level,
-                tr("ban_title", run.round), tr("ban_hint", run.settings.bansPerPlayer), run.settings.bansPerPlayer, null, remaining,
+                tr("ban_title", run.round), tr("ban_hint", run.bansThisRound), run.bansThisRound, offer, remaining,
                 bans -> {
                     if (run.phase != TournamentRound.Phase.BANS || duel.getTournament() != run) return;
                     run.bans.put(id, List.copyOf(bans));
@@ -158,7 +173,7 @@ final class TournamentRounds {
                     if (run.phase == TournamentRound.Phase.BANS) run.bansDone.add(id);
                 });
         if (opened) {
-            player.sendSystemMessage(tr("ban_start", run.settings.bansPerPlayer, Math.max(5, run.settings.banSeconds))
+            player.sendSystemMessage(tr("ban_start", run.bansThisRound, Math.max(5, run.settings.banSeconds))
                     .withStyle(ChatFormatting.LIGHT_PURPLE));
         }
         return opened;
@@ -176,9 +191,7 @@ final class TournamentRounds {
     }
 
     private static List<String> allowed(TournamentRound run) {
-        List<String> out = new ArrayList<>(EdenBridge.rentalPresets(run.settings.level));
-        out.removeAll(run.banned);
-        return out;
+        return net.ledok.duels_ld.tournament.BanRule.allowed(EdenBridge.rentalPresets(run.settings.level), run.banned);
     }
 
     private static boolean openPicks(ServerPlayer player, ActiveDuel duel) {
@@ -237,10 +250,21 @@ final class TournamentRounds {
             for (ServerPlayer p : online(server, run)) {
                 EdenBridge.closeRentalPicker(p);
             }
-            run.bans.values().forEach(run.banned::addAll);
-            // At least one kit always stays (the settings check makes sure; this covers kit lists that changed).
-            if (allowed(run).isEmpty()) run.banned.clear();
-            tell(server, run, tr("bans_revealed", banLine(run, run.sideA), banLine(run, run.sideB)).withStyle(ChatFormatting.LIGHT_PURPLE));
+            // At least one kit always stays: bans that would leave none are dropped (kit lists may have changed).
+            List<String> added = net.ledok.duels_ld.tournament.BanRule.apply(run.banned, run.bans.values(),
+                    EdenBridge.rentalPresets(run.settings.level));
+            if (added.isEmpty()) {
+                for (UUID id : List.of(run.sideA, run.sideB)) {
+                    List<String> own = new ArrayList<>(run.bans.getOrDefault(id, List.of()));
+                    own.retainAll(run.banned);
+                    run.bans.put(id, own); // only what really counts goes into the round record
+                }
+            }
+            MutableComponent reveal = tr("bans_revealed", banLine(run, run.sideA), banLine(run, run.sideB));
+            if (run.settings.bansCarryOver && !run.banned.isEmpty()) {
+                reveal.append(" ").append(tr("bans_locked", classNames(new ArrayList<>(run.banned))));
+            }
+            tell(server, run, reveal.withStyle(ChatFormatting.LIGHT_PURPLE));
             startPicks(server, duel);
             return PickState.WAITING;
         }
@@ -303,8 +327,17 @@ final class TournamentRounds {
         record.bansA = new ArrayList<>(run.bans.getOrDefault(run.sideA, List.of()));
         record.bansB = new ArrayList<>(run.bans.getOrDefault(run.sideB, List.of()));
         run.pendingRecord = record;
-        net.ledok.duels_ld.tournament.BracketSync.onRoundLive(run, className(record.pickA), iconOf(server, run.sideA),
+        net.ledok.duels_ld.tournament.BracketSync.onRoundLive(server, run, className(record.pickA), iconOf(server, run.sideA),
                 className(record.pickB), iconOf(server, run.sideB));
+        // Eden puts the picked spells into the book a moment later: refresh the icons then (the book's look may change).
+        String tid = run.tournamentId;
+        String sid = run.seriesId;
+        int round = run.round;
+        net.ledok.duels_ld.Later.run(server, 40, () -> {
+            if (duel.getTournament() != run || run.round != round || run.finishing) return;
+            net.ledok.duels_ld.tournament.BracketSync.onRoundLive(server, run, className(record.pickA), iconOf(server, run.sideA),
+                    className(record.pickB), iconOf(server, run.sideB));
+        });
         tell(server, run, tr("picks_revealed", nameOf(run, run.sideA), className(record.pickA),
                 nameOf(run, run.sideB), className(record.pickB)).withStyle(ChatFormatting.AQUA));
         startCountdown(server, duel);
@@ -488,11 +521,13 @@ final class TournamentRounds {
         player.setLastHurtByMob(null);
     }
 
-    /** The item id of what the fighter holds now (their lent kit's weapon): the kit's icon on the bracket. */
-    private static String iconOf(MinecraftServer server, UUID id) {
+    /**
+     * The kit's icon on the bracket: the fighter's spell book (worn, else in the kit), else the main-hand item. Eden's
+     * rental presets have no icon of their own.
+     */
+    private static ItemStack iconOf(MinecraftServer server, UUID id) {
         ServerPlayer p = server.getPlayerList().getPlayer(id);
-        if (p == null || p.getMainHandItem().isEmpty()) return "";
-        return net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(p.getMainHandItem().getItem()).toString();
+        return p == null ? ItemStack.EMPTY : net.ledok.duels_ld.integration.SpellBooks.iconOf(p);
     }
 
     // ---- names ----

@@ -2055,6 +2055,10 @@ public class DuelManager {
             if (guardMs <= 0 || now - pm.endedAt() >= guardMs || pm.arenaName() == null) {
                 continue;
             }
+            // Watching a tournament match there now (1.17.0): a spectator, not a fighter coming back.
+            if (net.ledok.duels_ld.tournament.TournamentSpectate.isWatching(player.getUUID())) {
+                continue;
+            }
             ArenaManager.Arena arena = ArenaManager.getArena(pm.arenaName());
             if (arena == null || arena.pos1 == null || arena.pos2 == null) {
                 continue;

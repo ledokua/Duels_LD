@@ -17,6 +17,8 @@ import net.minecraft.resources.ResourceLocation;
  *   <li>{@code save_defaults}: the open tournament's settings become the defaults for new ones.</li>
  *   <li>{@code bracket}: open the bracket screen.</li>
  *   <li>{@code select} ({@code value} = tournament id): the tournament this staff member's panel shows.</li>
+ *   <li>{@code kick} / {@code kick_block} ({@code key} = player UUID, {@code value} = reason), {@code unblock}
+ *       ({@code key} = player UUID): 1.15.0, only for the named {@code tournament}.</li>
  * </ul>
  * {@code tournament}: the tournament the action is for (1.13.0, trailing field; "" from older clients = the one their
  * panel shows, or the only open one). The server answers with a chat line (result) and a fresh {@link AdminSyncPayload}.

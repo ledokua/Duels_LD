@@ -1,4 +1,10 @@
-# Plan: 1v1 single-elimination tournaments (Duels_LD 1.11.0)
+# Plan: 1v1 single-elimination tournaments (Duels_LD 1.11.0 → 1.14.0)
+
+> **Status 2026-12-13:**
+> - All phases T1–T7 are shipped. 1.11.0–1.14.0 are committed and pushed (last: 46b876a).
+> - 1.14.0 is staged on TEST, together with Eden 1.3.165, waiting for the restart.
+> - None of it has been tested in game yet.
+> - What came after the first plan is in **§9, Releases after 1.11.0**, at the end.
 
 Source: LeDok's spec `~/Downloads/Task_Enhance_the_existing_duels_mod.txt` (passed on by the Eden_LD session on
 2026-12-12). This plan maps it onto what Duels_LD and Eden_LD already have, lists what is new, and marks the decisions
@@ -157,7 +163,8 @@ already does.
 - **Disconnect:** "instant" means a technical loss of the series at once; "30 s" uses the existing grace. A win
   already decided stands, and the restore happens at the next login.
 - **Finals:** global announcement, the final bracket stays readable, and an optional reward (Kits_LD kit or command)
-  given through Eden mail when the champion is offline.
+  given through Eden mail when the champion is offline. *Superseded:* places 1–4 and their rewards (coins and items by
+  Eden mail, plus commands) are in §9, 1.13.0 and 1.14.0.
 
 ## 7. What Eden_LD would add (one Eden release)
 
@@ -225,3 +232,157 @@ copies (each round fresh copies of own gear via Eden `beginOwnCopy`), D4 = one c
   - pan/zoom and a "My Match" button;
   - Auto-Mode header with the break timer;
   - staff click menu.
+
+## 9. Releases after 1.11.0
+
+### 1.12.0: hub cards, damage, minimum players, weekly schedule (59ffc59)
+
+- **Hub event cards:** `EdenEventsApi` (Eden 1.3.163).
+  - Activities shows each tournament with Register / Leave / Ready / Bracket.
+  - Home shows "registration open" and "your match is ready".
+- **Settings:**
+  - `damageMultiplier`, applied in `LivingEntity.hurt` while in a tournament duel;
+  - `minPlayers`.
+- **Weekly schedule:** `config/duels_ld/tournament_schedule.json` holds the zone and entries.
+  - Each entry has: id, enabled, name, day, time, registrationHours, and settings (only what differs from
+    `tournament.json`).
+  - `TournamentAuto` opens registration N hours before the start and makes each occurrence once.
+  - At the start, the bracket is drawn if at least max(2, minPlayers) registered players are online; offline entrants
+    are dropped.
+  - Otherwise the start is postponed 15 min once, then the tournament is cancelled. Offline entrants hear about it at
+    their next login.
+
+### 1.13.0: places 1–4, several tournaments, schedule GUI, registration notices (75ba725)
+
+**3rd and 4th place.** LeDok, 2026-12-13: "rounds, tie → match". Setting `thirdPlace`:
+- **`rounds_then_match`** (default): the two semifinal losers are ranked by their round record over the main bracket,
+  meaning rounds won minus lost, then rounds won. BYEs, forfeits, awards and the 3rd-place match count no rounds. Only a
+  tie opens the 3rd-place match `p3`, which can run alongside the final.
+- **`rounds`:** never a match. A full tie is a shared 3rd.
+- **`match`:** always a match.
+- **Walkover:** a disqualified or withdrawn semifinal loser leaves the other one 3rd.
+- **The finish** waits until 3rd place is settled.
+- **Code:** `Placings` and `Bracket.third`/`roundsWithThird()`. Reopening a semifinal drops `p3`, and is refused once
+  `p3` has started.
+- **Results:** chat lists places 1–4 with records ("3rd: Bob (7–3 rounds)") and how 3rd was decided. The staff log
+  gets `tournament.result`.
+- **Bracket screen:** the `p3` box sits under the final, there is a record per side, and a Results panel shows at the
+  end.
+- **Rewards:** per-place reward commands `rewardCommand2/3/4`. A shared 3rd gives both players 3rd's. Offline players
+  get theirs at login.
+
+**Several tournaments at once.** LeDok: one tournament per player.
+- **The rule:** a player can be in only one tournament that isn't over (`EntryRule`). Semifinalists stay "in" until
+  the end, because `p3` may still need them.
+- **Runtime keys** are `SeriesKey` = `"<tournament>/<series>"`.
+- **Arena reservations and breaks** stay keyed by arena, so they are global across tournaments.
+- **Commands:**
+  - Staff: `/duel tournament <id> <action>`; without an id, only when one tournament is open. `list` shows them.
+  - Players: `join [id]`, `bracket [id]`.
+- **Screens:** the panel has a tournament picker and [New]; the bracket screen has a switcher. Payloads carry the
+  tournament id as a trailing field, so old clients still work.
+- **Schedule:** entries no longer wait for other tournaments to end.
+
+**Moderation panel.**
+- **Arena picker:** a searchable drop-down with chips. Missing or not-ready arenas show as red chips. Empty means all
+  1v1-ready arenas.
+- **Schedule tab:** LeDok wants everything editable in the GUI.
+  - Time zone, add, enable, edit, delete.
+  - Each entry has the full settings form, and entries with problems can't be enabled.
+  - `TournamentSchedule` saves the file itself and keeps only the settings that differ from the defaults.
+  - Edits are logged as `tournament.schedule`.
+
+**Registration notices.** LeDok chose all four options.
+- **`registrationMinutes`:** 0 means staff close registration by hand. Otherwise the bracket is drawn at the end with
+  the same minimum, postpone and cancel rules as the schedule.
+- **Who gets the notices:** players who aren't in any tournament.
+- **When:** when registration opens, at 60/15/5 minutes before it ends (saved in `remindersSent`), and about 5 s
+  after login.
+- **What:** a chat line with [Join] and the time left, plus a Duels toast (`TournamentToastPayload`, its own
+  `SystemToastId` and a bell). Eden has no server toast API.
+
+### 1.14.0: rewards by Eden mail (46b876a)
+
+LeDok: "coins plus items set in the panel"; the commands stay as an extra.
+- **Settings:** `rewardCoins1..4` (LC) and `rewardItems1..4`.
+  - Items are kept with all their data (stored as JSON text through `ItemStack.CODEC`), up to 27 per place.
+  - This works for tournaments and schedule entries.
+- **Panel:** a coins field per place, item chips, [+ Held item] (copies the main hand), and [Clear].
+  - The command is `/duel tournament [id] rewarditem <1-4> add|clear`.
+- **Delivery:** `EdenMailApi.sendReward` (Eden 1.3.165), called by reflection.
+  - One mail per placed player; a shared 3rd gets place 3's reward.
+  - The mail text uses lang keys `duels_ld.tournament.mail.*`; its note is `duels_ld:tournament <id> place <n>`.
+  - Successful sends are saved in `mailed`, and a guard blocks a second send while one is in flight.
+- **When mail can't be sent:** the reward stays pending and is retried at login and every 5 min. One warning goes to
+  the staff log as `tournament.mail_pending`.
+- **Known gap:** a crash between Eden sending a mail and `mailed` being saved could send it again.
+
+### 1.15.0: staff entrant list with kick
+
+LeDok's request of 2026-12-13 (`docs/REQUEST-entrant-list-kick.md`): he was signed up by accident in the first live
+tournament, and staff had no way to remove an entrant during registration.
+- **Server:** `TournamentManager.kick(srv, admin, t, uuid, reason, block)`, which works for offline players too.
+  - DRAFT/REGISTRATION: the entry is removed, as with `leave`.
+  - RUNNING/PAUSED: the player is withdrawn, and a live series is stopped and forfeited, as with `dq`.
+  - Over: refused. A player who is already out can only be blocked.
+- **Block list:** `Tournament.banned` (name, by, reason, time). `join` and `fillSlot` refuse blocked players, and
+  registration notices and the hub card's Register skip them. `unblock` removes them from it.
+- **Notices:** an online player hears about the removal at once. An offline one gets `Tournament.kickNotices` (saved),
+  delivered in the delayed login step.
+- **Audit:** `kick <name> [(blocked)]`, `block`, `unblock` go to the tournament audit and the Eden staff log
+  (`tournament.kick|block|unblock`, with the player as target).
+- **Command:** `/duel tournament [id] kick <player> [block] [reason]` and `unblock <player>`. Suggestions are entrant
+  names (offline included) or blocked names.
+- **Panel:** a new Players tab and the header summary "N players · M online".
+  - Each row has an online dot, the name, a status badge and [Remove], or [Block] for players already out.
+  - Remove opens a confirm with a reason field and a "Don't let them rejoin" toggle.
+  - Blocked players are listed below with [Unblock].
+- **Pure rules:** `KickRule`, with `KickRuleTest` (7 tests).
+
+### 1.16.0: tournaments rent arenas
+
+LeDok, 2026-12-13: while a tournament runs, other players can't start duels on its arenas.
+- **Which arenas:** the tournament's arena list when staff picked one. With an empty list, it rents `activeArenas`
+  ready 1v1 arenas (idle ones first), and `activeArenas` is now editable in manual mode too.
+- **When:** from the draw to the finish or cancel (`Tournament.rentedArenas`, saved).
+  - A normal duel already on a rented arena at the draw finishes first; the tournament waits for it.
+  - Changing `arenas` or `activeArenas` while it runs re-rents.
+- **Effect:** normal duels, wagers and matchmaking skip rented arenas (`ArenaManager.pickArena`). The tournament plays
+  only on its own rented arenas. Two tournaments never rent the same arena.
+- **Announcement:** chat names the rented arenas at the draw.
+
+### 1.17.0: BYE display, spectators, carry-over bans, spell book icons
+
+LeDok's decisions of 2026-12-13, after the first live 10-player tournament on 1.14.0.
+- **BYE pairings** (bracket screen): no score, no record, status "Bye" in dim gray. The ✓ for who goes on stays.
+- **Spectators** (`TournamentSpectate`, pure box math in `SpectateBounds`):
+  - Anyone who isn't busy may watch: `watch <match> [id]`, the bracket menu, or [Watch] in the start broadcast.
+  - Vanilla spectator mode at the arena's middle, 6 blocks over the spawn height.
+  - Pulled back inside when 2+ blocks outside the bounds. The camera resets when the entity it follows leaves them.
+  - The saved spot is a JSON file per player, restored on unwatch, at the match end (checked every 10 ticks), at
+    SERVER_STOPPING, or 20 ticks after login (never inside JOIN). An unsafe spot is still restored as saved.
+  - Busy reason `duels_ld:watching` (BusyLib) blocks queues, wagers and other mods' activities. Tournament checks
+    ignore it, and `SeriesRunner.launch` restores a watcher before their own match starts.
+  - The post-match arena guard skips watchers. Arena bounds penalties and cleanup only ever touched fighters and
+    non-players.
+  - Counts: `BracketView.Match.spectators`, shown in the match tooltip. The admin panel has no match list, so it
+    shows none.
+- **Carry-over bans** (`bansCarryOver`, default on; `BanRule`):
+  - `run.banned` lives for the whole series (one `TournamentRound` per series), and the ban picker gets the allowed
+    list.
+  - Bans per player this round = min(bansPerPlayer, floor((allowed − 3) / 2)). At 0 the ban phase is skipped, with a
+    chat line.
+  - The reveal line adds the locked list. `RoundRecord.bansA/B` keep this round's own bans.
+- **Kit icon** = the spell book (`SpellBooks`):
+  - Spell Engine's `TrinketsCompat.getEquippedStacks(Player)`, by reflection, filtered by the item tag
+    `spell_engine:spell_books`. Then a book in the inventory, then the main hand. Eden presets have no icon.
+  - Sent as stack JSON in `Side.kitIconStack` (the old `kitIcon` id stays), and refreshed 2 s after the lend, once
+    Eden has put the spells in.
+
+### Open / ideas
+
+- **In-game test** of 1.11–1.14 on TEST with LeDok: two players, hub cards, own-gear copies, XP freeze, cooldown
+  reset, 3rd-place match, mail rewards.
+- **Odd sizes:** 9 players means a 16-slot bracket where round 1 has one real match and 7 BYEs. A fairer format (a
+  group stage, or a lucky loser) would be a separate feature, if LeDok wants it.
+- **Pre-start reminders** for registered players (before the first match), if wanted.

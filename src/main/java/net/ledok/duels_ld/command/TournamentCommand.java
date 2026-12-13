@@ -29,9 +29,10 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * {@code /duel tournament …}. Players: join [id], leave, bracket [id], chat [id], ready accept|decline. Staff
+ * {@code /duel tournament …}. Players: join [id], leave, bracket [id], chat [id], ready accept|decline, watch &lt;match&gt;
+ * [id], unwatch. Staff
  * (permission 2 or the staff node): create, admin, and the tournament commands (settings, set, rewarditem, open, close,
- * cancel, pause, resume, start [force], award, restart, dq). Several tournaments may be open: a staff command takes the
+ * cancel, pause, resume, start [force], award, restart, dq, kick &lt;player&gt; [block] [reason], unblock &lt;player&gt;). Several tournaments may be open: a staff command takes the
  * tournament id first ({@code /duel tournament t3 open}); without it, it works when exactly one is open. Brigadier
  * merges this into the existing {@code /duel} node.
  */
@@ -88,6 +89,60 @@ public final class TournamentCommand {
         };
     }
 
+    /** Entrant names (offline ones too) of the id's tournament, or of every open one without an id. */
+    private static SuggestionProvider<CommandSourceStack> entrantNames(boolean scoped) {
+        return (ctx, builder) -> {
+            List<String> names = new ArrayList<>();
+            for (Tournament t : scopeOf(ctx, scoped)) {
+                for (Tournament.Entrant e : t.entrants) {
+                    if (!names.contains(e.name)) names.add(e.name);
+                }
+            }
+            return SharedSuggestionProvider.suggest(names, builder);
+        };
+    }
+
+    /** Blocked players' names, as {@link #entrantNames}. */
+    private static SuggestionProvider<CommandSourceStack> blockedNames(boolean scoped) {
+        return (ctx, builder) -> {
+            List<String> names = new ArrayList<>();
+            for (Tournament t : scopeOf(ctx, scoped)) {
+                for (Tournament.Ban b : t.banned) {
+                    if (!names.contains(b.name)) names.add(b.name);
+                }
+            }
+            return SharedSuggestionProvider.suggest(names, builder);
+        };
+    }
+
+    private static List<Tournament> scopeOf(CommandContext<CommandSourceStack> ctx, boolean scoped) {
+        if (!scoped) return TournamentManager.open();
+        Tournament t = TournamentManager.get(StringArgumentType.getString(ctx, "id"));
+        return t == null ? List.of() : List.of(t);
+    }
+
+    /** Matches being fought now, in every open tournament. */
+    private static final SuggestionProvider<CommandSourceStack> LIVE_MATCHES = (ctx, builder) -> {
+        List<String> ids = new ArrayList<>();
+        for (Tournament t : TournamentManager.open()) {
+            for (Series s : liveSeries(t)) {
+                if (!ids.contains(s.id)) ids.add(s.id);
+            }
+        }
+        return SharedSuggestionProvider.suggest(ids, builder);
+    };
+
+    private static List<Series> liveSeries(Tournament t) {
+        List<Series> out = new ArrayList<>();
+        if (t.bracket == null) return out;
+        for (List<Series> round : t.bracket.roundsWithThird()) {
+            for (Series s : round) {
+                if (s.status == Series.Status.IN_PROGRESS || s.status == Series.Status.PICKING) out.add(s);
+            }
+        }
+        return out;
+    }
+
     private static final SuggestionProvider<CommandSourceStack> KEYS =
             (ctx, builder) -> SharedSuggestionProvider.suggest(SettingsEditor.keys(), builder);
 
@@ -117,6 +172,13 @@ public final class TournamentCommand {
                         .executes(ctx -> chatBracket(ctx, null))
                         .then(Commands.argument("id", StringArgumentType.word()).suggests(ALL_IDS).executes(ctx ->
                                 chatBracket(ctx, StringArgumentType.getString(ctx, "id")))))
+                .then(Commands.literal("watch")
+                        .then(Commands.argument("match", StringArgumentType.word()).suggests(LIVE_MATCHES)
+                                .executes(ctx -> watch(ctx, null))
+                                .then(Commands.argument("id", StringArgumentType.word()).suggests(OPEN_IDS)
+                                        .executes(ctx -> watch(ctx, StringArgumentType.getString(ctx, "id"))))))
+                .then(Commands.literal("unwatch").executes(ctx ->
+                        reply(ctx, net.ledok.duels_ld.tournament.TournamentSpectate.unwatch(ctx.getSource().getPlayerOrException()))))
                 .then(Commands.literal("ready")
                         .then(Commands.literal("accept").executes(ctx ->
                                 reply(ctx, TournamentManager.ready(ctx.getSource().getPlayerOrException(), true))))
@@ -191,6 +253,20 @@ public final class TournamentCommand {
                                 .executes(ctx -> restart(ctx, target, ""))
                                 .then(Commands.argument("reason", StringArgumentType.greedyString())
                                         .executes(ctx -> restart(ctx, target, StringArgumentType.getString(ctx, "reason"))))))
+                .then(staff("kick")
+                        .then(Commands.argument("player", StringArgumentType.word()).suggests(entrantNames(scoped))
+                                .executes(ctx -> kick(ctx, scoped ? target : null, false, ""))
+                                .then(Commands.literal("block")
+                                        .executes(ctx -> kick(ctx, scoped ? target : null, true, ""))
+                                        .then(Commands.argument("reason", StringArgumentType.greedyString())
+                                                .executes(ctx -> kick(ctx, scoped ? target : null, true,
+                                                        StringArgumentType.getString(ctx, "reason")))))
+                                .then(Commands.argument("reason", StringArgumentType.greedyString())
+                                        .executes(ctx -> kick(ctx, scoped ? target : null, false,
+                                                StringArgumentType.getString(ctx, "reason"))))))
+                .then(staff("unblock")
+                        .then(Commands.argument("player", StringArgumentType.word()).suggests(blockedNames(scoped))
+                                .executes(ctx -> unblock(ctx, scoped ? target : null))))
                 .then(staff("dq")
                         .then(Commands.argument("player", GameProfileArgument.gameProfile())
                                 .executes(ctx -> disqualify(ctx, scoped ? target : null, ""))
@@ -245,6 +321,35 @@ public final class TournamentCommand {
             ctx.getSource().sendSystemMessage(line);
         }
         return 1;
+    }
+
+    /**
+     * {@code watch <match> [id]}: anyone not busy. Without an id, the open tournament where that match is being fought
+     * (if several, the id is needed).
+     */
+    private static int watch(CommandContext<CommandSourceStack> ctx, @Nullable String id) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        String match = StringArgumentType.getString(ctx, "match");
+        Tournament t;
+        if (id != null) {
+            t = TournamentManager.get(id);
+            if (t == null) {
+                ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.unknown_id", id));
+                return 0;
+            }
+        } else {
+            List<Tournament> found = new ArrayList<>();
+            for (Tournament x : TournamentManager.open()) {
+                if (liveSeries(x).stream().anyMatch(s -> s.id.equalsIgnoreCase(match))) found.add(x);
+            }
+            if (found.size() > 1) {
+                ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.which",
+                        String.join(", ", found.stream().map(x -> x.id + " (" + x.displayName() + ")").toList())));
+                return 0;
+            }
+            t = found.isEmpty() ? TournamentManager.single() : found.get(0);
+        }
+        return reply(ctx, net.ledok.duels_ld.tournament.TournamentSpectate.watch(player, t, match));
     }
 
     /** No id: the player's own tournament, else the newest. */
@@ -335,6 +440,50 @@ public final class TournamentCommand {
     private static int restart(CommandContext<CommandSourceStack> ctx, Target target, String reason) {
         return withTarget(ctx, target, t -> TournamentManager.restart(ctx.getSource().getPlayer(), t,
                 StringArgumentType.getString(ctx, "series"), reason));
+    }
+
+    /**
+     * {@code kick <player> [block] [reason]}: the player by entrant name (offline too). {@code target} null (no id):
+     * the open tournament they are signed up for; in several, staff must give the id.
+     */
+    private static int kick(CommandContext<CommandSourceStack> ctx, @Nullable Target target, boolean block, String reason) {
+        String name = StringArgumentType.getString(ctx, "player");
+        Tournament t = target != null ? target.get(ctx) : byPlayer(ctx, name, false);
+        if (t == null) return 0;
+        Tournament.Entrant e = net.ledok.duels_ld.tournament.KickRule.entrantByName(t, name);
+        if (e == null) {
+            ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.kick_not_entered", name, t.displayName()));
+            return 0;
+        }
+        return reply(ctx, TournamentManager.kick(ctx.getSource().getServer(), ctx.getSource().getPlayer(), t, e.id, reason, block));
+    }
+
+    private static int unblock(CommandContext<CommandSourceStack> ctx, @Nullable Target target) {
+        String name = StringArgumentType.getString(ctx, "player");
+        Tournament t = target != null ? target.get(ctx) : byPlayer(ctx, name, true);
+        if (t == null) return 0;
+        Tournament.Ban b = net.ledok.duels_ld.tournament.KickRule.bannedByName(t, name);
+        if (b == null) {
+            ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.not_blocked", name));
+            return 0;
+        }
+        return reply(ctx, TournamentManager.unblock(ctx.getSource().getPlayer(), t, b.id));
+    }
+
+    /** No id: the one open tournament that lists the name (as an entrant, or blocked); none: the only open one. */
+    @Nullable
+    private static Tournament byPlayer(CommandContext<CommandSourceStack> ctx, String name, boolean blocked) {
+        List<Tournament> found = new ArrayList<>();
+        for (Tournament t : TournamentManager.open()) {
+            boolean listed = blocked ? net.ledok.duels_ld.tournament.KickRule.bannedByName(t, name) != null
+                    : net.ledok.duels_ld.tournament.KickRule.entrantByName(t, name) != null;
+            if (listed) found.add(t);
+        }
+        if (found.size() == 1) return found.get(0);
+        if (found.isEmpty()) return ONLY_OPEN.get(ctx);
+        ctx.getSource().sendFailure(Component.translatable("duels_ld.tournament.error.which",
+                String.join(", ", found.stream().map(t -> t.id + " (" + t.displayName() + ")").toList())));
+        return null;
     }
 
     /** {@code target} null (no id given): each player's own tournament, else the only open one. */

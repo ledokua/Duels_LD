@@ -37,6 +37,7 @@ public final class TournamentManager {
     }
 
     public static void init() {
+        net.ledok.duels_ld.Later.init();
         ServerLifecycleEvents.SERVER_STARTING.register(srv -> {
             server = srv;
             TournamentConfig.load();
@@ -53,6 +54,7 @@ public final class TournamentManager {
         BracketSync.init();
         TournamentNotices.init();
         TournamentMail.init();
+        TournamentSpectate.init();
         AdminSync.init();
         EdenBridge.registerModerationSection(AdminSync.SECTION_ID, StaffRights.NODE);
         ServerLifecycleEvents.SERVER_STOPPED.register(srv -> {
@@ -285,6 +287,7 @@ public final class TournamentManager {
         t.settings = edited;
         if (t.state == Tournament.State.RUNNING || t.state == Tournament.State.PAUSED) {
             audit(t, admin, "-", "", "set " + key + " = " + SettingsEditor.values(edited).getOrDefault(key, value));
+            if (key.equalsIgnoreCase("arenas") || key.equalsIgnoreCase("activeArenas")) rentArenas(t);
         }
         save(t);
         return Result.ok(tr("set", key, SettingsEditor.values(edited).getOrDefault(key, value)));
@@ -388,6 +391,41 @@ public final class TournamentManager {
                 .withHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, tr("button.join.hover.named", t.displayName()))));
     }
 
+    // ---- arena rent (1.16.0, LeDok: the list, else activeArenas arenas; from the draw to the finish) ----
+
+    /**
+     * Picks the arenas the tournament rents: the staff list when there is one, else {@code activeArenas} ready 1v1
+     * arenas, idle ones first. Arenas another running tournament rents are skipped. A normal duel already on a rented
+     * arena finishes; the tournament waits for it.
+     */
+    static void rentArenas(Tournament t) {
+        List<String> picked = new ArrayList<>();
+        List<String> busy = new ArrayList<>();
+        boolean list = t.settings.arenas != null && !t.settings.arenas.isEmpty();
+        for (net.ledok.duels_ld.manager.ArenaManager.Arena arena : net.ledok.duels_ld.manager.ArenaManager.listArenas()) {
+            if (!net.ledok.duels_ld.manager.ArenaManager.isReadyFor(arena, 1)) continue;
+            if (list && !t.settings.arenas.contains(arena.name)) continue;
+            Tournament other = rentedBy(arena.name);
+            if (other != null && other != t) continue;
+            (net.ledok.duels_ld.manager.ArenaManager.isActive(arena.name) ? busy : picked).add(arena.name);
+        }
+        picked.addAll(busy);
+        if (!list) picked = new ArrayList<>(picked.subList(0, Math.min(picked.size(), Math.max(1, t.settings.activeArenas))));
+        t.rentedArenas = picked;
+        DuelsLdMod.LOGGER.info("[Duels] Tournament {} rents arenas {}", t.id, picked);
+    }
+
+    /** The running tournament renting this arena, or null. Normal duels must not use a rented arena. */
+    @Nullable
+    public static Tournament rentedBy(String arena) {
+        for (Tournament t : TOURNAMENTS.values()) {
+            if ((t.state == Tournament.State.RUNNING || t.state == Tournament.State.PAUSED) && t.rentedArenas.contains(arena)) {
+                return t;
+            }
+        }
+        return null;
+    }
+
     /** "Saturday Cup r1s1": which match, in broadcasts (series ids repeat in every tournament). */
     static String matchLabel(Tournament t, Series s) {
         return t.displayName() + " " + s.id;
@@ -403,10 +441,15 @@ public final class TournamentManager {
         t.seed = System.nanoTime() ^ t.createdAt;
         t.bracket = Bracket.seed(t.entrantIds(), t.seed);
         t.state = Tournament.State.RUNNING;
+        rentArenas(t);
         save(t);
         srv.getPlayerList().broadcastSystemMessage(
                 tr("announce.closed", t.displayName(), t.entrants.size(), t.bracket.size).withStyle(ChatFormatting.GOLD)
                         .append(" ").append(bracketButton(t)), false);
+        if (!t.rentedArenas.isEmpty()) {
+            srv.getPlayerList().broadcastSystemMessage(tr("announce.arenas_rented", t.displayName(),
+                    String.join(", ", t.rentedArenas)).withStyle(ChatFormatting.GRAY), false);
+        }
         announceReady(srv, t);
         checkFinished(srv, t);
         return Result.ok(tr("seeded", t.bracket.size, t.bracket.roundCount()));
@@ -487,14 +530,110 @@ public final class TournamentManager {
     }
 
     private static void audit(Tournament t, @Nullable ServerPlayer admin, String series, String reason, String action) {
+        audit(t, admin, series, reason, action, null);
+    }
+
+    /** {@code target}: the player the action is about, for Eden's staff log. */
+    private static void audit(Tournament t, @Nullable ServerPlayer admin, String series, String reason, String action,
+                              @Nullable UUID target) {
         UUID id = admin != null ? admin.getUUID() : new UUID(0, 0);
         String name = admin != null ? admin.getGameProfile().getName() : "console";
         t.audit.add(new Tournament.AuditEntry(System.currentTimeMillis(), id, name, series, reason, action));
         DuelsLdMod.LOGGER.info("[Duels] Tournament {} audit: {} {} on {} ({})", t.id, name, action, series, reason);
         if (server != null) {
             String verb = action.split(" ", 2)[0].toLowerCase(java.util.Locale.ROOT);
-            String detail = t.id + " " + series + ": " + action + (reason == null || reason.isEmpty() ? "" : " (" + reason + ")");
-            EdenBridge.staffAudit(server, admin, "tournament." + verb, null, detail);
+            String where = series == null || series.isEmpty() || series.equals("-") ? t.id : t.id + " " + series;
+            String detail = where + ": " + action + (reason == null || reason.isEmpty() ? "" : " (" + reason + ")");
+            EdenBridge.staffAudit(server, admin, "tournament." + verb, target, detail);
+        }
+    }
+
+    // ---- removing players (1.15.0) ----
+
+    /**
+     * Staff: removes a player, online or not. DRAFT/REGISTRATION: the entry goes (as {@code leave}). After
+     * registration closed: withdrawn with a technical loss of the current pairing (as {@code dq}). Over: refused.
+     * {@code block}: they can't join again until unblocked. The player is told now, or at their next login.
+     */
+    public static Result kick(MinecraftServer srv, @Nullable ServerPlayer admin, @Nullable Tournament t, UUID player,
+                              @Nullable String reason, boolean block) {
+        if (t == null) return Result.fail(tr("error.none"));
+        String why = reason == null ? "" : reason.trim();
+        String name = t.nameOf(player);
+        KickRule.Outcome outcome = KickRule.decide(t, player, block);
+        switch (outcome) {
+            case OVER -> {
+                return Result.fail(tr("error.kick_over", t.displayName()));
+            }
+            case NOT_ENTERED -> {
+                return Result.fail(tr("error.kick_not_entered", name, t.displayName()));
+            }
+            case ALREADY_OUT -> {
+                return Result.fail(tr(block ? "error.already_blocked" : "error.kick_out", name));
+            }
+            default -> {
+            }
+        }
+        String by = admin != null ? admin.getGameProfile().getName() : "console";
+        boolean blocked = block && KickRule.block(t, player, name, System.currentTimeMillis(), by, why);
+        Series s = null;
+        if (outcome == KickRule.Outcome.REMOVE) {
+            t.entrants.removeIf(e -> e.id.equals(player));
+        } else if (outcome == KickRule.Outcome.FORFEIT) {
+            t.withdrawn.add(player);
+            Series current = t.bracket == null ? null : t.bracket.current(player);
+            if (current != null) stopSeries(srv, t, current);
+            s = t.bracket == null ? null : t.bracket.forfeit(player);
+        }
+        String action = (outcome == KickRule.Outcome.BLOCK_ONLY ? "block " : "kick ") + name
+                + (blocked && outcome != KickRule.Outcome.BLOCK_ONLY ? " (blocked)" : "");
+        audit(t, admin, s != null ? s.id : "", why, action, player);
+        if (outcome != KickRule.Outcome.BLOCK_ONLY) tellKicked(srv, t, player, why);
+        save(t);
+        if (outcome == KickRule.Outcome.FORFEIT) {
+            if (s != null && s.isCompleted()) announceResult(srv, t, s);
+            announceReady(srv, t);
+            checkFinished(srv, t);
+        }
+        if (outcome == KickRule.Outcome.BLOCK_ONLY) return Result.ok(tr("blocked", name, t.displayName()));
+        return Result.ok(tr(blocked ? "kicked.blocked" : "kicked", name, t.displayName()));
+    }
+
+    /** Staff: lets a blocked player join again. */
+    public static Result unblock(@Nullable ServerPlayer admin, @Nullable Tournament t, UUID player) {
+        if (t == null) return Result.fail(tr("error.none"));
+        Tournament.Ban ban = KickRule.ban(t, player);
+        if (ban == null) return Result.fail(tr("error.not_blocked", t.nameOf(player)));
+        if (t.state.isOver()) return Result.fail(tr("error.kick_over", t.displayName()));
+        KickRule.unblock(t, player);
+        audit(t, admin, "", "", "unblock " + ban.name, player);
+        save(t);
+        return Result.ok(tr("unblocked", ban.name, t.displayName()));
+    }
+
+    /** Online: the line now. Offline: kept for their next login ({@link #deliverKickNotices}). */
+    private static void tellKicked(MinecraftServer srv, Tournament t, UUID player, String reason) {
+        ServerPlayer p = srv.getPlayerList().getPlayer(player);
+        if (p == null) {
+            KickRule.queueNotice(t, player, reason);
+        } else {
+            sendKicked(p, t, reason);
+        }
+    }
+
+    private static void sendKicked(ServerPlayer p, Tournament t, String reason) {
+        MutableComponent line = tr("kicked.you", t.displayName()).withStyle(ChatFormatting.RED);
+        if (!reason.isEmpty()) line.append(" ").append(tr("kicked.reason", reason).withStyle(ChatFormatting.GRAY));
+        p.sendSystemMessage(line);
+    }
+
+    /** The delayed login step: "you were removed" lines kept while the player was offline. */
+    static void deliverKickNotices(ServerPlayer player) {
+        for (Tournament t : TOURNAMENTS.values()) {
+            Tournament.KickNotice n = KickRule.takeNotice(t, player.getUUID());
+            if (n == null) continue;
+            sendKicked(player, t, n.reason == null ? "" : n.reason);
+            save(t);
         }
     }
 
@@ -546,6 +685,7 @@ public final class TournamentManager {
             ServerPlayer target = srv.getPlayerList().getPlayerByName(playerName);
             if (target == null) return Result.fail(tr("error.player_offline", playerName));
             player = target.getUUID();
+            if (KickRule.isBanned(t, player)) return Result.fail(tr("error.player_blocked", playerName));
             if (t.bracket.current(player) != null || DuelManager.isInDuel(target)) {
                 return Result.fail(tr("error.player_competing", playerName));
             }
@@ -661,6 +801,8 @@ public final class TournamentManager {
         if (t == null || t.state.isOver()) return Result.fail(tr("error.no_registration"));
         if (t.state != Tournament.State.REGISTRATION) return Result.fail(tr("error.not_taking", t.displayName()));
         if (t.isEntered(player.getUUID())) return Result.fail(tr("error.already_in"));
+        if (KickRule.isBanned(t, player.getUUID())) return Result.fail(tr("error.blocked", t.displayName()));
+        if (TournamentSpectate.isWatching(player.getUUID())) return Result.fail(tr("watch.busy.joining"));
         Tournament other = EntryRule.blocking(TOURNAMENTS.values(), player.getUUID(), t);
         if (other != null) return Result.fail(tr("error.in_other", other.displayName()));
         int max = t.settings.maxParticipants;

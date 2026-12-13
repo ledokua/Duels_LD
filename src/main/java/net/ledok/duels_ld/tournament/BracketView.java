@@ -78,6 +78,8 @@ public final class BracketView {
         /** While CONFIRMING: seconds left of the ready check. */
         public int readySecondsLeft;
         public String arena = "";
+        /** While running: players watching it (1.17.0). */
+        public int spectators;
         /** Staff may restart it (spec §3's lock: false once the winner started the next match). */
         public boolean canRestart;
     }
@@ -95,6 +97,8 @@ public final class BracketView {
         /** In a running round: the kit's class name ("paladin_holy") and an item id for its icon; "" = none. */
         public String kit = "";
         public String kitIcon = "";
+        /** 1.17.0: the icon stack as JSON ({@link RewardItems}: the spell book with its look); "" = use {@link #kitIcon}. */
+        public String kitIconStack = "";
     }
 
     public String toJson() {

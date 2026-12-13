@@ -84,7 +84,7 @@ public final class AdminSync {
     }
 
     private static void send(ServerPlayer player, boolean open) {
-        ServerPlayNetworking.send(player, new AdminSyncPayload(open, build(player.getUUID()).toJson()));
+        ServerPlayNetworking.send(player, new AdminSyncPayload(open, build(player.server, player.getUUID()).toJson()));
     }
 
     private static void onAction(ServerPlayer player, AdminActionPayload p) {
@@ -115,6 +115,17 @@ public final class AdminSync {
                 send(player, false);
                 yield new TournamentManager.Result(true, Component.translatable("duels_ld.tournament.created",
                         created.displayName(), created.id));
+            }
+            case "kick", "kick_block", "unblock" -> {
+                // Only the tournament the panel named: never fall back to another one. key = player UUID, value = reason.
+                Tournament named = TournamentManager.get(p.tournament());
+                UUID target = parseUuid(p.key());
+                if (named == null || target == null) {
+                    send(player, false);
+                    yield new TournamentManager.Result(false, Component.translatable("duels_ld.tournament.error.none"));
+                }
+                yield p.action().equals("unblock") ? TournamentManager.unblock(player, named, target)
+                        : TournamentManager.kick(server, player, named, target, p.value(), p.action().equals("kick_block"));
             }
             case "open" -> TournamentManager.openRegistration(server, t);
             case "close" -> TournamentManager.close(server, t);
@@ -199,6 +210,15 @@ public final class AdminSync {
         return null;
     }
 
+    @Nullable
+    private static UUID parseUuid(String s) {
+        try {
+            return UUID.fromString(s.trim());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     private static int parseInt(String s) {
         try {
             return Integer.parseInt(s.trim());
@@ -213,7 +233,7 @@ public final class AdminSync {
         return new TournamentManager.Result(true, Component.translatable("duels_ld.tournament.admin.defaults_saved"));
     }
 
-    static AdminView build(UUID staff) {
+    static AdminView build(MinecraftServer server, UUID staff) {
         AdminView v = new AdminView();
         for (Tournament x : TournamentManager.open()) {
             AdminView.Choice c = new AdminView.Choice();
@@ -235,8 +255,30 @@ public final class AdminSync {
             v.name = t.displayName();
             v.state = t.state.name();
             for (Tournament.Entrant e : t.entrants) {
-                if (!t.withdrawn.contains(e.id)) v.entrants.add(e.name);
+                boolean online = server.getPlayerList().getPlayer(e.id) != null;
+                if (!t.withdrawn.contains(e.id)) {
+                    v.entrants.add(e.name);
+                    if (online) v.online++;
+                }
+                AdminView.Player row = new AdminView.Player();
+                row.id = e.id.toString();
+                row.name = e.name;
+                row.online = online;
+                row.status = KickRule.status(t, e.id);
+                v.players.add(row);
             }
+            for (Tournament.Ban b : t.banned) {
+                AdminView.Player row = new AdminView.Player();
+                row.id = b.id.toString();
+                row.name = b.name == null ? "" : b.name;
+                row.online = server.getPlayerList().getPlayer(b.id) != null;
+                row.status = "blocked";
+                row.by = b.by == null ? "" : b.by;
+                row.reason = b.reason == null ? "" : b.reason;
+                row.at = b.at;
+                v.blocked.add(row);
+            }
+            v.canKick = !t.state.isOver();
             v.kitCount = TournamentManager.kitCount(t.settings);
             v.rewardItems = itemLists(t.settings);
             v.rewardItemsEditable = true;
@@ -350,13 +392,16 @@ public final class AdminSync {
         if (s.progression == TournamentSettings.Progression.NONE && (key.equals("includeSkillTree") || key.equals("hpMode"))) {
             return "no_progression";
         }
-        if (s.ownGear && (key.equals("bans") || key.equals("bansPerPlayer") || key.equals("banSeconds"))) {
+        if (s.ownGear && (key.equals("bans") || key.equals("bansPerPlayer") || key.equals("banSeconds")
+                || key.equals("bansCarryOver"))) {
             return "own_gear";
         }
-        if (s.launchMode != TournamentSettings.LaunchMode.AUTO && (key.equals("breakSeconds") || key.equals("activeArenas"))) {
+        if (s.launchMode != TournamentSettings.LaunchMode.AUTO && key.equals("breakSeconds")) {
             return "manual";
         }
-        if (!s.bans && (key.equals("bansPerPlayer") || key.equals("banSeconds"))) return "no_bans";
+        if (!s.bans && (key.equals("bansPerPlayer") || key.equals("banSeconds") || key.equals("bansCarryOver"))) {
+            return "no_bans";
+        }
         if (s.disconnect != TournamentSettings.Disconnect.RECONNECT && key.equals("reconnectSeconds")) return "instant_dq";
         return null;
     }

@@ -43,8 +43,13 @@ public final class TournamentRound {
 
     public final Map<UUID, List<String>> bans = new HashMap<>();
     public final Set<UUID> bansDone = new HashSet<>();
-    /** Kits banned for this round (both players' bans). */
-    public final Set<String> banned = new HashSet<>();
+    /**
+     * Kits nobody may pick: this round's bans, or (carry-over) every ban of the series so far. One TournamentRound
+     * lives for one series, so nothing leaks into the next one.
+     */
+    public final Set<String> banned = new java.util.LinkedHashSet<>();
+    /** Bans per player in the current round (carry-over may lower it to keep 3 kits). */
+    public int bansThisRound;
     /** Server tick of each fighter's lethal hit this round (double KO = same tick). */
     public final Map<UUID, Integer> deathTick = new HashMap<>();
     /** Damage dealt by each fighter when the round began (the match total keeps growing). */

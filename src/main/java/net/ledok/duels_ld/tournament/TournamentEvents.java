@@ -67,6 +67,8 @@ final class TournamentEvents implements EdenBridge.EventSource {
                 actions.add(new EdenBridge.EventAction("leave", tr("event.action.leave"), tr("event.action.leave.hint")));
             } else if (other != null) {
                 status.append(" · ").append(tr("event.status.in_other", other.displayName()));
+            } else if (KickRule.isBanned(t, id)) {
+                status.append(" · ").append(tr("event.status.blocked"));
             } else {
                 actions.add(new EdenBridge.EventAction("register", tr("event.action.register"), null));
                 home = tr("event.home.registration", t.displayName());

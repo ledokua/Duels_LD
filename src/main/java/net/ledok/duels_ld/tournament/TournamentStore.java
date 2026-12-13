@@ -44,6 +44,9 @@ public final class TournamentStore {
                         // Saves from before 1.13.0 have no reminder list.
                         if (t.remindersSent == null) t.remindersSent = new ArrayList<>();
                         if (t.mailed == null) t.mailed = new ArrayList<>();
+                        if (t.banned == null) t.banned = new ArrayList<>();
+                        if (t.kickNotices == null) t.kickNotices = new ArrayList<>();
+                        if (t.rentedArenas == null) t.rentedArenas = new ArrayList<>();
                         t.settings.normalize();
                         out.add(t);
                     }

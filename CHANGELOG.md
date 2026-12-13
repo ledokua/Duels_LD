@@ -1,5 +1,75 @@
 # Changelog
 
+## 1.17.0: BYE display, spectators, carry-over bans, spell book icons (not tested in game)
+
+LeDok's decisions of 2026-12-13, after the first live 10-player tournament.
+- **BYE pairings** on the bracket screen show no score and no round record. Their status reads "Bye" in dim gray
+  instead of "Completed". The ✓ for the player who goes on stays.
+- **Watching matches:** anyone who isn't busy can watch a running tournament match in vanilla spectator mode.
+  - **How:** `/duel tournament watch <match> [id]`, [Watch] in the bracket screen's match menu (players click a
+    running match; staff get it in their menu), or [Watch] in the "match has begun" chat line.
+  - **Refused** in a duel, a queue, your own ready check, an Arenas run or another BusyLib activity, while dead or
+    while riding.
+  - **In the arena:** you arrive above its middle (6 blocks over the spawn height). Drifting 2+ blocks outside the
+    bounds pulls you back. Following an entity outside the bounds resets the camera.
+  - **Back:** with `/duel tournament unwatch`, [Leave] in chat, or automatically when the match ends. You return to
+    your saved spot and game mode, even if that spot is unsafe now.
+  - **Saved spot:** a JSON file per player under `<world>/data/duels_ld/spectators/`. It is also restored at server
+    stop, and 1 s after your next login if you left or the server crashed while you were watching.
+  - **While watching** you are busy (BusyLib `duels_ld:watching`): no queue, wager or other activity, and joining a
+    tournament is refused. Your own tournament match takes you out of watching first.
+  - The post-match arena guard leaves watchers alone. Fighters can't see spectators (vanilla).
+  - The bracket's match tooltip shows how many are watching.
+- **Carry-over bans** (`bansCarryOver`, on by default, in the panel's Bans group):
+  - Every ban stays for the rest of the series, for both players. The ban picker doesn't offer kits banned before.
+  - At least 3 kits always stay. Bans per player this round = min(bansPerPlayer, floor((kits left − 3) / 2)).
+  - At 0 the ban phase is skipped with "No bans this round: only N kits left."
+  - The reveal line shows this round's bans and the kits locked for the series. Off: bans reset every round, as
+    before.
+- **Kit icon** on the bracket: the fighter's spell book instead of the main-hand item (it showed a potion). Order:
+  the book worn in the Trinkets slot, then a book in the inventory, then the main hand.
+  - The stack is sent with its components, so the right book is drawn; older clients still get the item id.
+  - Refreshed 2 s after the kits are lent.
+- **Tests:** `BansAndSpectateTest` (5) covers the ban count, carry-over versus per round, and the spectator box.
+
+## 1.16.0: tournaments rent arenas (not tested in game)
+
+LeDok, 2026-12-13: while a tournament runs, other players can't start duels on its arenas.
+- **Which arenas:** the tournament's arena list when staff picked one. With an empty list, it rents `activeArenas`
+  ready 1v1 arenas (idle ones first), and `activeArenas` is now editable in manual mode too.
+- **When:** from the draw to the finish or cancel (`Tournament.rentedArenas`, saved).
+  - A normal duel already on a rented arena at the draw finishes first; the tournament waits for it.
+  - Changing `arenas` or `activeArenas` while it runs re-rents.
+- **Effect:** normal duels, wagers and matchmaking skip rented arenas (`ArenaManager.pickArena`). The tournament plays
+  only on its own rented arenas. Two tournaments never rent the same arena.
+- **Announcement:** chat names the rented arenas at the draw.
+
+## 1.15.0: staff entrant list with kick (not tested in game)
+
+LeDok's request of 2026-12-13: staff couldn't remove a player from a tournament during registration.
+- **Kick:** `/duel tournament [id] kick <player> [block] [reason]`, staff only. It works for offline players too: the
+  player is picked by entrant name, and suggestions list the entrants.
+  - In a draft or during registration, the sign-up is removed (as with `leave`).
+  - After registration closed, the player is withdrawn with a technical loss of the current pairing (as with `dq`).
+    A match in progress is stopped first.
+  - A finished or cancelled tournament refuses it. A player who is already out can only be blocked.
+  - Without an id, the command uses the open tournament that lists that name.
+- **Block:** `block` keeps the player from joining that tournament again. `join` refuses with a message, staff can't
+  put them into an empty slot, and they get no registration notices or Register button for it.
+  - `/duel tournament [id] unblock <player>` lifts it.
+  - The block list is saved with the tournament; older saves load with an empty list.
+- **The player is told** "You were removed from tournament …", plus the reason if one was given. Online players see
+  it at once; offline players about 5 s after their next login (kept in the save until then).
+- **Audit:** each kick, block and unblock goes to the tournament's audit list and Eden's staff log
+  (`tournament.kick`, `tournament.block`, `tournament.unblock`, with the player as target).
+- **Admin panel, new Players tab:** a scrollable list of every entrant, with no 30-name cap.
+  - Each row has an online/offline dot, the name, a status ("withdrawn", "out", "in match") and [Remove].
+  - [Remove] opens a confirm with an optional reason and a "Don't let them rejoin" toggle, off by default.
+  - Players already out get [Block] instead.
+  - Blocked players are listed below with who blocked them, when and why, and [Unblock].
+  - The header shows "8 players · 6 online" in place of the old name tooltip.
+- **Tests:** `KickRuleTest` (7) covers the state rules, the block list, saved defaults, notices and row status.
+
 ## 1.14.0: tournament rewards by Eden mail (not tested in game)
 
 LeDok's decision, 2026-12-13: "coins plus items set in the panel". Reward commands stay as an extra and run as before.
