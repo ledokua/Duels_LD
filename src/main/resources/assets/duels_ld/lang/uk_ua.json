@@ -834,6 +834,7 @@
   "duels_ld.tournament.mail.sent.2": "Ваша нагорода за 2-ге місце в турнірі %s — у вашій пошті.",
   "duels_ld.tournament.mail.sent.3": "Ваша нагорода за 3-тє місце в турнірі %s — у вашій пошті.",
   "duels_ld.tournament.mail.sent.4": "Ваша нагорода за 4-те місце в турнірі %s — у вашій пошті.",
+  "duels_ld.tournament.mail.partial": "Частина вашої нагороди за турнір %s — у вашій пошті; решту надішле адміністрація.",
   "duels_ld.tournament.error.blocked": "Адміністрація прибрала вас із турніру %s, і записатися знову не можна.",
   "duels_ld.tournament.error.player_blocked": "%s заблоковано в цьому турнірі. Спершу розблокуйте.",
   "duels_ld.tournament.error.kick_over": "Турнір %s уже завершився.",

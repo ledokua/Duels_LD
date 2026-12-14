@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.17.2: Eden 1.3.170 API changes
+
+- **Partly delivered reward mail:** Eden 1.3.170 answers `EdenMailApi.PARTIAL` (-2) when some parts of a split reward
+  arrived and a later one failed. Duels now counts that reward as mailed (so the parts that arrived are never sent
+  twice), writes a `tournament.mail_partial` staff-log line plus a console warning, and tells the player that staff
+  will send the rest. Before, -2 would have been retried and resent the parts that already arrived.
+- **Staff log:** uses Eden 1.3.170's `EdenModerationApi.audit("duels_ld", ...)`; older Eden keeps the old 5-argument
+  call. Actions show as `duels_ld:tournament.*`; the Staff log's `tournament` filter is unchanged.
+- Built against Eden 1.3.170 (works with older Eden as before).
+
 ## 1.17.1: tournament matches end for listeners (Eden audit H-1)
 
 - **Fix:** a tournament series never fired `DuelsApi.fireMatchEnd`, so Eden kept both players "in a match" until the

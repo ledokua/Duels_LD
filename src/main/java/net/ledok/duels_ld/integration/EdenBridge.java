@@ -197,6 +197,11 @@ public final class EdenBridge {
     private static final boolean SECTIONS = AVAILABLE && hasMethod("net.ledok.eden_ld.api.hub.EdenModerationApi",
             "registerSection", String.class, String.class);
 
+    /** Eden 1.3.170+: {@code audit(modId, ...)}; older Eden only has the 5-argument call. */
+    private static final boolean AUDIT_MOD_ID = SECTIONS && hasMethod("net.ledok.eden_ld.api.hub.EdenModerationApi",
+            "audit", String.class, net.minecraft.server.MinecraftServer.class, ServerPlayer.class, String.class,
+            java.util.UUID.class, String.class);
+
     private static boolean hasMethod(String cls, String name, Class<?>... args) {
         try {
             Class.forName(cls, false, EdenBridge.class.getClassLoader()).getMethod(name, args);
@@ -320,11 +325,23 @@ public final class EdenBridge {
         }
 
         static void audit(net.minecraft.server.MinecraftServer server, ServerPlayer staff, String action, java.util.UUID target, String detail) {
+            if (AUDIT_MOD_ID) {
+                net.ledok.eden_ld.api.hub.EdenModerationApi.audit(net.ledok.duels_ld.DuelsLdMod.MOD_ID, server, staff, action, target, detail);
+            } else {
+                legacyAudit(server, staff, action, target, detail);
+            }
+        }
+
+        @SuppressWarnings("deprecation")
+        private static void legacyAudit(net.minecraft.server.MinecraftServer server, ServerPlayer staff, String action, java.util.UUID target, String detail) {
             net.ledok.eden_ld.api.hub.EdenModerationApi.audit(server, staff, action, target, detail);
         }
     }
 
     // ── Reward mail (Eden 1.3.165+, stored by Economy_LD) ──
+
+    /** Eden's {@code EdenMailApi.PARTIAL} (1.3.170): some parts of a split reward arrived, don't resend it. */
+    public static final long MAIL_PARTIAL = -2L;
 
     private static final boolean MAIL = AVAILABLE && hasClass("net.ledok.eden_ld.api.hub.EdenMailApi$Reward");
 
@@ -340,8 +357,9 @@ public final class EdenBridge {
     }
 
     /**
-     * Mails items and LC to a player (online or not). The future gives the mail id, or -1 when it wasn't sent; it
-     * completes OFF the server thread. Title and body are Duels lang keys, {@code args} their %s values.
+     * Mails items and LC to a player (online or not). The future gives the mail id (all of it arrived), -1 when nothing
+     * was sent, or {@link #MAIL_PARTIAL} (Eden 1.3.170+) when some parts arrived and a later one failed; it completes
+     * OFF the server thread. Title and body are Duels lang keys, {@code args} their %s values.
      */
     public static java.util.concurrent.CompletableFuture<Long> sendRewardMail(UUID to, String sender, String titleKey,
             @org.jetbrains.annotations.Nullable String bodyKey, List<String> args, List<net.minecraft.world.item.ItemStack> items,

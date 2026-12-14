@@ -19,7 +19,8 @@ import java.util.UUID;
 /**
  * Place rewards by Eden mail (LeDok 2026-12-13: coins plus items set in the panel). At the finish every placed player
  * whose place has coins or items gets one reward mail, online or not. When Eden's mail can't send (no Eden, no
- * Economy, id -1) the reward stays pending: retried at the player's login and every 5 minutes while they are online,
+ * Economy, id -1) the reward stays pending (id -2, Eden 1.3.170 PARTIAL: some parts arrived → counted as mailed,
+ * staff-log line, never resent): retried at the player's login and every 5 minutes while they are online,
  * with one console + staff-log warning. Reward commands are separate and keep their own tracking.
  */
 final class TournamentMail {
@@ -99,6 +100,8 @@ final class TournamentMail {
                 if (current == null) return;
                 if (error == null && id != null && id > 0) {
                     onSent(server, current, player, place, id);
+                } else if (error == null && id != null && id == EdenBridge.MAIL_PARTIAL) {
+                    onPartial(server, current, player, place);
                 } else {
                     warn(server, current, new RewardMail.Due(player, place), error != null ? error.toString() : "mail id -1");
                 }
@@ -114,6 +117,25 @@ final class TournamentMail {
         if (online != null) {
             online.sendSystemMessage(Component.translatable("duels_ld.tournament.mail.sent." + Math.min(4, Math.max(1, place)),
                     t.displayName()).withStyle(ChatFormatting.GREEN));
+        }
+    }
+
+    /**
+     * Eden 1.3.170: some parts of the reward arrived, a later one failed (Eden logs which). Counted as mailed so the
+     * parts that arrived are never sent twice; staff finish the rest by hand from the staff-log line.
+     */
+    private static void onPartial(MinecraftServer server, Tournament t, UUID player, int place) {
+        if (!RewardMail.markMailed(t, player)) return;
+        WARNED.remove(key(t, player));
+        TournamentManager.saveNow(t);
+        String detail = t.id + " place " + place + " reward for " + t.nameOf(player)
+                + " was only partly delivered; Eden's console log lists the missing parts; not retried, send the rest by hand";
+        DuelsLdMod.LOGGER.warn("[Duels] Tournament {}", detail);
+        EdenBridge.staffAudit(server, null, "tournament.mail_partial", player, detail);
+        ServerPlayer online = server.getPlayerList().getPlayer(player);
+        if (online != null) {
+            online.sendSystemMessage(Component.translatable("duels_ld.tournament.mail.partial", t.displayName())
+                    .withStyle(ChatFormatting.YELLOW));
         }
     }
 

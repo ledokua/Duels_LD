@@ -834,6 +834,7 @@
   "duels_ld.tournament.mail.sent.2": "Your reward for 2nd place in %s is in your mail.",
   "duels_ld.tournament.mail.sent.3": "Your reward for 3rd place in %s is in your mail.",
   "duels_ld.tournament.mail.sent.4": "Your reward for 4th place in %s is in your mail.",
+  "duels_ld.tournament.mail.partial": "Part of your reward for %s is in your mail; staff will send the rest.",
   "duels_ld.tournament.error.blocked": "Staff removed you from %s, and you can’t join it again.",
   "duels_ld.tournament.error.player_blocked": "%s is blocked from this tournament. Unblock them first.",
   "duels_ld.tournament.error.kick_over": "Tournament %s is over.",
