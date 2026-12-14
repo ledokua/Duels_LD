@@ -198,7 +198,7 @@ public final class TournamentSettings {
         if (readySeconds < 10 || countdownSeconds < 0 || roundSeconds < 30) problems.add("timers");
         if (overtimeSeconds < 0 || overtimeHealing < 0 || overtimeHealing > 1) problems.add("overtime");
         if (maxReplays < 0) problems.add("max_replays");
-        if (reconnectSeconds < 5) problems.add("reconnect_seconds");
+        if (reconnectSeconds < 5 || reconnectSeconds > 1800) problems.add("reconnect_seconds");
         if (progression == Progression.NONE && hpMode != HpMode.FIXED) problems.add("hp_mode");
         for (int place = 1; place <= 4; place++) {
             int coins = rewardCoins(place);

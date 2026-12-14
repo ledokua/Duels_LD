@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.17.1: tournament matches end for listeners (Eden audit H-1)
+
+- **Fix:** a tournament series never fired `DuelsApi.fireMatchEnd`, so Eden kept both players "in a match" until the
+  next restart. That made them IGNORE everyone else in PvP, kept the two of them ENEMIES, and disabled the hub queue
+  buttons. This has been wrong since 1.11.0.
+  - Every tournament series end now fires it as a draw, so nobody is credited; the bracket records the result.
+  - The server-stop path fires it too, for 1v1, 2v2 and tournaments.
+  - The only listener is Eden's `DuelsIntegration`, which just clears its match state. Arenas, the combat log, ratings
+    and stats don't listen, so nothing is credited twice.
+- **Reconnect windows are capped at 1800 s (30 min):** tournament `reconnectSeconds` (validation 5–1800), and matchmaking
+  `battle.reconnectGraceSeconds` and wager `fightReconnectSeconds` (clamped). Eden 1.3.169 drops an "in a match" mark
+  for a player who rejoins after more than 30 min away, so the two must agree. LeDok chose option (a), 2026-12-14.
+- **Hub event cards** are no longer marked dirty for every action (opening the bracket, or a successful
+  register/leave, which already refreshes when it saves). Only a refused action refreshes, because the card was out of
+  date.
+
 ## 1.17.0: BYE display, spectators, carry-over bans, spell book icons (not tested in game)
 
 LeDok's decisions of 2026-12-13, after the first live 10-player tournament.

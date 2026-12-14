@@ -411,7 +411,7 @@
   "duels_ld.tournament.invalid.timers": "Підтвердження — щонайменше 10 с, відлік — 0 с або більше, раунд — щонайменше 30 с.",
   "duels_ld.tournament.invalid.overtime": "Овертайм — 0 с або більше, лікування — від 0 до 1.",
   "duels_ld.tournament.invalid.max_replays": "Перегравань — 0 або більше.",
-  "duels_ld.tournament.invalid.reconnect_seconds": "Таймер перепідключення — щонайменше 5 секунд.",
+  "duels_ld.tournament.invalid.reconnect_seconds": "Таймер перепідключення — від 5 до 1800 секунд.",
   "duels_ld.tournament.invalid.hp_mode": "Режим «Без прогресу» потребує фіксованого HP.",
   "duels_ld.tournament.round.start": "Раунд %s (рахунок серії %s : %s).",
   "duels_ld.tournament.round.ban_title": "Раунд %s: бан наборів",

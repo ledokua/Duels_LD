@@ -411,7 +411,7 @@
   "duels_ld.tournament.invalid.timers": "Ready check at least 10 s, countdown 0 s or more, round at least 30 s.",
   "duels_ld.tournament.invalid.overtime": "Overtime must be 0 s or more, with healing between 0 and 1.",
   "duels_ld.tournament.invalid.max_replays": "Replays must be 0 or more.",
-  "duels_ld.tournament.invalid.reconnect_seconds": "The reconnect timer must be at least 5 seconds.",
+  "duels_ld.tournament.invalid.reconnect_seconds": "The reconnect timer must be 5–1800 seconds.",
   "duels_ld.tournament.invalid.hp_mode": "“No progression” needs the fixed HP mode.",
   "duels_ld.tournament.round.start": "Round %s (series %s : %s).",
   "duels_ld.tournament.round.ban_title": "Round %s: ban kits",

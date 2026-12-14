@@ -138,8 +138,9 @@ final class TournamentEvents implements EdenBridge.EventSource {
         };
         if (result != null) {
             player.sendSystemMessage(result.message().copy().withStyle(result.ok() ? ChatFormatting.GREEN : ChatFormatting.RED));
+            // A change already marks the cards dirty when it saves; a refusal means this player's card was out of date.
+            if (!result.ok()) TournamentManager.eventsChanged();
         }
-        TournamentManager.eventsChanged();
     }
 
     private static MutableComponent tr(String key, Object... args) {

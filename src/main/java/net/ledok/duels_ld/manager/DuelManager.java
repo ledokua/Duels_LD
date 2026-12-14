@@ -622,6 +622,8 @@ public class DuelManager {
             if (duel.getArenaName() != null) {
                 ArenaManager.markInactive(duel.getArenaName());
             }
+            // Same as every other end: listeners clear their match state (no result is credited).
+            DuelsApi.fireMatchEnd(DuelsApi.Mode.ONE_V_ONE, List.of(duel.getPlayer1()), List.of(duel.getPlayer2()), true);
         }
         activeDuels.clear();
 
@@ -638,6 +640,7 @@ public class DuelManager {
             if (duel.getArenaName() != null) {
                 ArenaManager.markInactive(duel.getArenaName());
             }
+            DuelsApi.fireMatchEnd(DuelsApi.Mode.TWO_V_TWO, duel.getTeam1(), duel.getTeam2(), true);
         }
         activeTeamDuels.clear();
         recentlyEnded.clear();
@@ -937,6 +940,9 @@ public class DuelManager {
                 ArenaManager.markInactive(duel.getArenaName());
             }
             net.ledok.duels_ld.tournament.TournamentManager.onSeriesEnd(server, duel.getTournament(), cancelled);
+            // Listeners (Eden's "in a match" state) must hear the end too. Draw = nobody credited: the bracket
+            // records the result, and the only listener just clears its match state (Eden audit H-1, 1.17.1).
+            DuelsApi.fireMatchEnd(DuelsApi.Mode.ONE_V_ONE, List.of(duel.getPlayer1()), List.of(duel.getPlayer2()), true);
             return;
         }
 
@@ -1191,8 +1197,11 @@ public class DuelManager {
     }
     
     /** True once the player's reconnect window has elapsed. Starts the window if not yet tracked. */
+    /** Upper limit for every reconnect window; Eden 1.3.169 drops "in a match" marks after 30 min away. */
+    public static final int MAX_RECONNECT_SECONDS = 1800;
+
     private static long reconnectGraceMs() {
-        return Math.max(0, MatchmakingConfigManager.getConfig().battle.reconnectGraceSeconds) * 1000L;
+        return Math.clamp(MatchmakingConfigManager.getConfig().battle.reconnectGraceSeconds, 0, MAX_RECONNECT_SECONDS) * 1000L;
     }
 
     private static GameType battleGameMode() {
@@ -1314,7 +1323,7 @@ public class DuelManager {
             return false;
         }
         long grace = duel.getGraceOverrideMs() >= 0 ? duel.getGraceOverrideMs()
-            : duel.isWager() ? Math.max(0, WagerConfig.get().fightReconnectSeconds) * 1000L : reconnectGraceMs();
+            : duel.isWager() ? Math.clamp(WagerConfig.get().fightReconnectSeconds, 0, MAX_RECONNECT_SECONDS) * 1000L : reconnectGraceMs();
         return now - since >= grace;
     }
 
