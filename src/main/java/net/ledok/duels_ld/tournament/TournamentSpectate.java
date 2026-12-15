@@ -274,6 +274,26 @@ public final class TournamentSpectate {
         }
     }
 
+    /**
+     * The spectator hotbar's "Teleport to Player" for a watcher (1.17.3, same rule as Arenas' downed spectators): never
+     * a teleport. A target inside the watched arena becomes the camera; anyone else is refused with a message.
+     * Returns false when {@code player} isn't watching (the packet then runs as vanilla).
+     */
+    public static boolean teleportRequest(ServerPlayer player, @Nullable Entity target) {
+        Watch w = WATCHING.get(player.getUUID());
+        if (w == null) return false;
+        ArenaManager.Arena arena = ArenaManager.getArena(w.arena);
+        ServerLevel level = arena == null ? null : player.server.getLevel(arena.getDimensionKey());
+        if (target != null && target != player && level != null && target.level() == level && !target.isRemoved()
+                && ArenaManager.hasBounds(arena)
+                && bounds(arena).contains(target.getX(), target.getY(), target.getZ(), SpectateBounds.LEASH_MARGIN)) {
+            player.setCamera(target);
+        } else {
+            player.sendSystemMessage(tr("teleport_refused").withStyle(ChatFormatting.RED));
+        }
+        return true;
+    }
+
     private static boolean stillLive(Watch w) {
         Tournament t = TournamentManager.get(w.tournamentId);
         Series s = t == null || t.bracket == null || t.state.isOver() ? null : t.bracket.find(w.seriesId);

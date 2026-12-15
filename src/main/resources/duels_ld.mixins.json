@@ -9,7 +9,8 @@
     "PlayerListInvoker",
     "ServerLevelFreshEntityMixin",
     "PlayerExperienceMixin",
-    "LivingEntityDamageMixin"
+    "LivingEntityDamageMixin",
+    "SpectatorTeleportMixin"
   ],
   "client": [
     "client.MouseHandlerMixin"

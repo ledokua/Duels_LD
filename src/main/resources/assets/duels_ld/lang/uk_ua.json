@@ -900,6 +900,7 @@
   "duels_ld.tournament.watch.no_arena": "Для матчу %s немає арени з межами для перегляду.",
   "duels_ld.tournament.watch.save_failed": "Не вдалося зберегти вашу позицію, тому перегляд скасовано.",
   "duels_ld.tournament.watch.not_watching": "Ви не дивитеся матч.",
+  "duels_ld.tournament.watch.teleport_refused": "Під час перегляду можна стежити лише за гравцями цього матчу.",
   "duels_ld.tournament.watch.busy.dead": "Не можна дивитися, поки ви мертві.",
   "duels_ld.tournament.watch.busy.riding": "Спершу зійдіть із транспорту.",
   "duels_ld.tournament.watch.busy.duel": "Не можна дивитися під час дуелі.",

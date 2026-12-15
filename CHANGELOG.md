@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.17.3: watchers can't teleport with the spectator hotbar
+
+- **Fix:** a tournament watcher could use the vanilla spectator hotbar ("Teleport to Player") to jump to any player,
+  in any dimension, for about 1 tick (1/20 s) before the leash pulled them back. That leaked the target's position
+  and chunks. The teleport request is now handled before vanilla: a target inside the watched arena (the fighters)
+  becomes the watcher's camera, anyone else is refused with a message. Nobody is moved.
+- Same rule as Arenas_LD's downed spectators (mixin on `handleTeleportToEntityPacket` after
+  `ensureRunningOnSameThread`); each mod only acts for its own players, so the two don't clash.
+
 ## 1.17.2: Eden 1.3.170 API changes
 
 - **Partly delivered reward mail:** Eden 1.3.170 answers `EdenMailApi.PARTIAL` (-2) when some parts of a split reward

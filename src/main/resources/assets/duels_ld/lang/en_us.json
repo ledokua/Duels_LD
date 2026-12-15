@@ -900,6 +900,7 @@
   "duels_ld.tournament.watch.no_arena": "Match %s has no arena with bounds to watch in.",
   "duels_ld.tournament.watch.save_failed": "Couldn’t save your position, so watching was canceled.",
   "duels_ld.tournament.watch.not_watching": "You aren’t watching a match.",
+  "duels_ld.tournament.watch.teleport_refused": "While watching you can only follow the players in this match.",
   "duels_ld.tournament.watch.busy.dead": "You can’t watch while dead.",
   "duels_ld.tournament.watch.busy.riding": "Get off your mount first.",
   "duels_ld.tournament.watch.busy.duel": "You can’t watch while in a duel.",
