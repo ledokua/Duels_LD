@@ -673,7 +673,7 @@
   "duels_ld.tournament.admin.field.breakSeconds": "Перерва арени",
   "duels_ld.tournament.admin.field.breakSeconds.hint": "Авторежим: скільки секунд звільнена арена чекає до наступного матчу",
   "duels_ld.tournament.admin.field.activeArenas": "Активні арени",
-  "duels_ld.tournament.admin.field.activeArenas.hint": "Авторежим: скільки арен грають матчі одночасно. Без списку арен — ще й скільки арен турнір орендує від жеребкування до кінця",
+  "duels_ld.tournament.admin.field.activeArenas.hint": "Авторежим: скільки арен грають матчі одночасно. Без списку арен — ще й скільки арен турнір орендує від жеребкування до кінця. Типово 2; менше, якщо готових арен менше",
   "duels_ld.tournament.admin.field.arenas": "Арени",
   "duels_ld.tournament.admin.field.arenas.hint": "Назви арен; порожньо = усі арени, готові до 1v1",
   "duels_ld.tournament.admin.field.progression": "Прогрес",

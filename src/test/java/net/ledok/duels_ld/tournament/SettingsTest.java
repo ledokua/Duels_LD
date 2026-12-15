@@ -11,6 +11,7 @@ class SettingsTest {
     void defaultsAreValid() {
         assertEquals(List.of(), new TournamentSettings().normalize().validate(6));
         assertEquals(2, new TournamentSettings().winsNeeded());
+        assertEquals(2, new TournamentSettings().activeArenas); // 1.17.4
     }
 
     @Test

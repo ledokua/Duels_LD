@@ -673,7 +673,7 @@
   "duels_ld.tournament.admin.field.breakSeconds": "Arena break",
   "duels_ld.tournament.admin.field.breakSeconds.hint": "Auto-Mode: seconds a freed arena waits before its next match",
   "duels_ld.tournament.admin.field.activeArenas": "Active arenas",
-  "duels_ld.tournament.admin.field.activeArenas.hint": "Auto-Mode: how many arenas run matches at once. With no arena list, also how many arenas the tournament rents from the draw to the end",
+  "duels_ld.tournament.admin.field.activeArenas.hint": "Auto-Mode: how many arenas run matches at once. With no arena list, also how many arenas the tournament rents from the draw to the end. Default 2; fewer when fewer arenas are ready",
   "duels_ld.tournament.admin.field.arenas": "Arenas",
   "duels_ld.tournament.admin.field.arenas.hint": "Arena names to use; empty = every arena ready for 1v1",
   "duels_ld.tournament.admin.field.progression": "Progression",

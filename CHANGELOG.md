@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.17.4: two arenas by default
+
+- `activeArenas` defaults to **2** (was 1): new tournaments and new schedule entries run two matches at once in
+  Auto-Mode and, with no arena list, rent 2 arenas. With only one ready arena they use that one (renting and Auto-Mode
+  already take only the arenas that exist), so nothing breaks on a server with a single arena.
+- Tournaments and schedule entries saved before keep the value they were saved with (usually 1); change it in the
+  panel's settings.
+- A server that already has `config/duels_ld/tournament.json` keeps its saved defaults (`"activeArenas": 1`): set it to
+  2 there, or set 2 on a tournament in the panel and press "Save as defaults".
+
 ## 1.17.3: watchers can't teleport with the spectator hotbar
 
 - **Fix:** a tournament watcher could use the vanilla spectator hotbar ("Teleport to Player") to jump to any player,

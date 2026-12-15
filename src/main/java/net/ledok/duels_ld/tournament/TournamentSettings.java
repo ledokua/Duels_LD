@@ -40,8 +40,11 @@ public final class TournamentSettings {
     public LaunchMode launchMode = LaunchMode.MANUAL;
     /** Auto-Mode: break for a freed arena before its next match. */
     public int breakSeconds = 60;
-    /** Auto-Mode: how many arenas run matches at the same time. */
-    public int activeArenas = 1;
+    /**
+     * Auto-Mode: how many arenas run matches at the same time (with no arena list, also how many it rents). Default 2
+     * (1.17.4, LeDok): with only one ready arena it simply uses that one.
+     */
+    public int activeArenas = 2;
     /** Arena names to use; empty = every arena that is ready for 1v1. */
     public List<String> arenas = new ArrayList<>();
 
