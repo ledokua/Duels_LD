@@ -139,6 +139,9 @@ public final class AdminSync {
             case "reward_item_clear" -> TournamentManager.rewardItemClear(player, t, parseInt(p.key()));
             case "schedule_reward_item_add", "schedule_reward_item_remove", "schedule_reward_item_clear" -> {
                 // key = "<entry id>:<place>", value = the item's index (remove).
+                if (!StaffRights.mayEditRewards(player)) {
+                    yield new TournamentManager.Result(false, Component.translatable("duels_ld.tournament.error.reward_rights"));
+                }
                 int colon = p.key().lastIndexOf(':');
                 if (colon < 0) yield null;
                 String id = p.key().substring(0, colon);
@@ -178,6 +181,9 @@ public final class AdminSync {
                 if (colon < 0) yield null;
                 String id = p.key().substring(0, colon);
                 String field = p.key().substring(colon + 1);
+                if (!StaffRights.mayEditSetting(player, field)) {
+                    yield new TournamentManager.Result(false, Component.translatable("duels_ld.tournament.error.reward_rights"));
+                }
                 String error = java.util.Set.of("enabled", "name", "day", "time", "registrationHours").contains(field)
                         ? TournamentSchedule.setMeta(id, field, p.value())
                         : TournamentSchedule.setSetting(id, field, p.value());

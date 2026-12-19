@@ -907,5 +907,8 @@
   "duels_ld.tournament.watch.busy.queue": "Leave the duel queue first.",
   "duels_ld.tournament.watch.busy.ready_check": "You have a tournament ready check: answer it first.",
   "duels_ld.tournament.watch.busy.activity": "You are busy with another activity (a dungeon, a raid or the like).",
-  "duels_ld.tournament.watch.busy.joining": "You can’t join a tournament while watching a match. Use /duel tournament unwatch first."
+  "duels_ld.tournament.watch.busy.joining": "You can’t join a tournament while watching a match. Use /duel tournament unwatch first.",
+  "duels_ld.wager.arena.busy_reopened": "Duel #%s couldn’t start: a fighter is busy elsewhere. The listing is open again and the offer still stands.",
+  "duels_ld.tournament.error.reward_rights": "You don’t have the rights to change reward commands, coins or items.",
+  "duels_ld.duel.spectator.teleport_refused": "While eliminated you can only follow your living teammate."
 }

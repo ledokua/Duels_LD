@@ -1748,15 +1748,34 @@ public class DuelManager {
             if (nearestAliveTeammate == null || nearestDistanceSqr <= leashDistanceSqr) {
                 continue;
             }
-            if (!spectator.level().dimension().equals(nearestAliveTeammate.level().dimension())) {
-                continue;
-            }
-            spectator.teleportTo(
+            // Also across dimensions (audit H-5): an eliminated fighter stays with their team.
+            spectator.teleportTo(nearestAliveTeammate.serverLevel(),
                 nearestAliveTeammate.getX() + 0.6,
                 nearestAliveTeammate.getY() + 0.1,
-                nearestAliveTeammate.getZ() + 0.6
-            );
+                nearestAliveTeammate.getZ() + 0.6,
+                spectator.getYRot(), spectator.getXRot());
         }
+    }
+
+    /**
+     * The spectator hotbar's "Teleport to Player" for a fighter eliminated from a 2v2 (audit H-5). Only a living
+     * teammate of the same match is allowed (vanilla then teleports); anyone else is refused. Returns true when the
+     * request was handled here (the packet is canceled), false when {@code player} isn't an eliminated fighter.
+     */
+    public static boolean spectatorTeleportRequest(ServerPlayer player, @org.jetbrains.annotations.Nullable net.minecraft.world.entity.Entity target) {
+        ActiveTeamDuel duel = activeTeamDuels.get(player.getUUID());
+        if (duel == null || !duel.isEliminated(player.getUUID())) {
+            return false;
+        }
+        UUID playerId = player.getUUID();
+        if (target instanceof ServerPlayer mate && !mate.getUUID().equals(playerId)
+                && duel.allPlayers().contains(mate.getUUID()) && duel.getTeam(mate.getUUID()) == duel.getTeam(playerId)
+                && !duel.isEliminated(mate.getUUID())) {
+            player.teleportTo(mate.serverLevel(), mate.getX(), mate.getY(), mate.getZ(), player.getYRot(), player.getXRot());
+        } else {
+            player.sendSystemMessage(Component.translatable("duels_ld.duel.spectator.teleport_refused").withStyle(ChatFormatting.RED));
+        }
+        return true;
     }
 
     private static void updateSupportPoints(ActiveTeamDuel duel, MinecraftServer server) {

@@ -26,12 +26,17 @@ public abstract class SpectatorTeleportMixin {
             target = "Lnet/minecraft/network/protocol/PacketUtils;ensureRunningOnSameThread(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;Lnet/minecraft/server/level/ServerLevel;)V",
             shift = At.Shift.AFTER), cancellable = true)
     private void duels_ld$watcherTeleport(ServerboundTeleportToEntityPacket packet, CallbackInfo ci) {
-        if (!player.isSpectator() || !TournamentSpectate.isWatching(player.getUUID())) return;
+        if (!player.isSpectator()) return;
+        boolean watching = TournamentSpectate.isWatching(player.getUUID());
+        if (!watching && !net.ledok.duels_ld.manager.DuelManager.isInDuel(player)) return;
         Entity target = null;
         for (ServerLevel level : player.server.getAllLevels()) {
             target = packet.getEntity(level);
             if (target != null) break;
         }
-        if (TournamentSpectate.teleportRequest(player, target)) ci.cancel();
+        if (watching ? TournamentSpectate.teleportRequest(player, target)
+                : net.ledok.duels_ld.manager.DuelManager.spectatorTeleportRequest(player, target)) {
+            ci.cancel();
+        }
     }
 }

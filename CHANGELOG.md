@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.17.5: audit fixes (Critical + High, AUDIT.md)
+
+- **C-1 (wager stakes paid twice):** cancelling a listing during its ready check or arena wait now also drops the
+  ready check, the arena-queue place and the busy marks, and every later step (ready check end, both ready, arena start)
+  first checks that the listing is still waiting for that fight. Cancelling during the ready check counts as declining
+  it (same penalty as before for declining).
+- **H-1 (staff reach console rights):** reward commands need `duels_ld.tournament.reward_commands` (else op 4); coin and
+  item rewards need `duels_ld.tournament.rewards` (else op 4), in the panel, the schedule and `/duel tournament set` /
+  `rewarditem`. From a non-player source only op-4 sources (the console) may set them. Every reward edit goes to the
+  Eden staff log.
+- **H-2 (player name in reward commands):** a name that isn't `[A-Za-z0-9_]{1,16}` never goes into a command: the
+  command is skipped and a `tournament.reward_skipped` staff-log line asks staff to give it by hand. New placeholder
+  `{uuid}`.
+- **H-3 (two wager fights at once):** a challenger who is in a ready check, an arena wait, the stake screen or dead
+  can't be accepted; when the arena comes free, a fighter now busy elsewhere sends the listing back to open (offer
+  kept, no penalty) instead of starting a second fight.
+- **H-4 (wager items lost on the death screen):** refunds and winnings never go into a dead or leaving player's
+  inventory; they go by mail.
+- **H-5 (spectator teleport):** fighters eliminated from a 2v2 can only use the spectator teleport to reach a living
+  teammate, and the leash now pulls them back across dimensions (tournament watchers were fixed in 1.17.3).
+
 ## 1.17.4: two arenas by default
 
 - `activeArenas` defaults to **2** (was 1): new tournaments and new schedule entries run two matches at once in

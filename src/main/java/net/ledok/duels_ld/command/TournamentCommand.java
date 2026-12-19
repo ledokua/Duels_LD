@@ -225,8 +225,18 @@ public final class TournamentCommand {
                 .then(staff("set")
                         .then(Commands.argument("key", StringArgumentType.word()).suggests(KEYS)
                                 .then(Commands.argument("value", StringArgumentType.greedyString()).suggests(VALUES)
-                                        .executes(ctx -> withTarget(ctx, target, t -> TournamentManager.set(ctx.getSource().getPlayer(), t,
-                                                StringArgumentType.getString(ctx, "key"), StringArgumentType.getString(ctx, "value")))))))
+                                        .executes(ctx -> withTarget(ctx, target, t -> {
+                                            String key = StringArgumentType.getString(ctx, "key");
+                                            // Reward settings from a non-player source (console, command block): op 4 only (audit H-1).
+                                            if (ctx.getSource().getPlayer() == null && !ctx.getSource().hasPermission(4)
+                                                    && (net.ledok.duels_ld.tournament.StaffRights.isRewardCommandKey(key)
+                                                    || net.ledok.duels_ld.tournament.StaffRights.isRewardKey(key))) {
+                                                return new TournamentManager.Result(false,
+                                                        net.minecraft.network.chat.Component.translatable("duels_ld.tournament.error.reward_rights"));
+                                            }
+                                            return TournamentManager.set(ctx.getSource().getPlayer(), t, key,
+                                                    StringArgumentType.getString(ctx, "value"));
+                                        })))))
                 .then(staff("rewarditem")
                         .then(Commands.argument("place", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 4))
                                 .then(Commands.literal("add").executes(ctx -> withTarget(ctx, target, t ->

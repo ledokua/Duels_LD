@@ -268,6 +268,7 @@ public final class TournamentManager {
     /** One setting, as {@code /duel tournament set}; a change while the tournament runs goes to the audit list. */
     public static Result set(@Nullable ServerPlayer admin, @Nullable Tournament t, String key, String value) {
         if (t == null || t.state.isOver()) return Result.fail(tr("error.none"));
+        if (!StaffRights.mayEditSetting(admin, key)) return Result.fail(tr("error.reward_rights"));
         boolean live = LIVE_KEYS.stream().anyMatch(k -> k.equalsIgnoreCase(key));
         if (t.state != Tournament.State.DRAFT && t.state != Tournament.State.REGISTRATION && !live) {
             return Result.fail(tr("error.settings_locked"));
@@ -285,6 +286,10 @@ public final class TournamentManager {
             return Result.fail(tr("error.below_entrants", t.entrants.size()));
         }
         t.settings = edited;
+        if ((StaffRights.isRewardCommandKey(key) || StaffRights.isRewardKey(key)) && admin != null) {
+            EdenBridge.staffAudit(admin.server, admin, "tournament.reward_edit", null,
+                    t.id + " set " + key + " = " + SettingsEditor.values(edited).getOrDefault(key, value));
+        }
         if (t.state == Tournament.State.RUNNING || t.state == Tournament.State.PAUSED) {
             audit(t, admin, "-", "", "set " + key + " = " + SettingsEditor.values(edited).getOrDefault(key, value));
             if (key.equalsIgnoreCase("arenas") || key.equalsIgnoreCase("activeArenas")) rentArenas(t);
@@ -334,11 +339,15 @@ public final class TournamentManager {
     private static Result editRewardItems(@Nullable ServerPlayer admin, @Nullable Tournament t, int place,
                                           java.util.function.Function<List<String>, Component> edit, String what, Component done) {
         if (t == null || t.state.isOver()) return Result.fail(tr("error.none"));
+        if (!StaffRights.mayEditRewards(admin)) return Result.fail(tr("error.reward_rights"));
         if (place < 1 || place > 4) return Result.fail(tr("error.reward_place"));
         List<String> items = new ArrayList<>(t.settings.rewardItems(place));
         Component error = edit.apply(items);
         if (error != null) return Result.fail(error);
         t.settings.setRewardItems(place, items);
+        if (admin != null) {
+            EdenBridge.staffAudit(admin.server, admin, "tournament.reward_edit", null, t.id + " reward items place " + place + ": " + what);
+        }
         if (t.state == Tournament.State.RUNNING || t.state == Tournament.State.PAUSED) {
             audit(t, admin, "-", "", "reward items place " + place + ": " + what);
         }
@@ -986,7 +995,17 @@ public final class TournamentManager {
             default -> t.settings.rewardCommand4;
         };
         if (command != null && !command.isBlank()) {
-            String line = command.replace("{player}", player.getGameProfile().getName());
+            String name = player.getGameProfile().getName();
+            if (!SAFE_NAME.matcher(name).matches() && command.contains("{player}")) {
+                // A name that isn't a plain Mojang name could change the command (selectors, quotes): audit H-2.
+                DuelsLdMod.LOGGER.warn("[Duels] Tournament {} place {} reward command skipped: unsafe player name {} ({})",
+                        t.id, place, name, id);
+                EdenBridge.staffAudit(srv, null, "tournament.reward_skipped", id, t.id + " place " + place
+                        + ": reward command not run, unsafe player name; give it by hand");
+                markRewarded(t, place, id);
+                return;
+            }
+            String line = command.replace("{player}", name).replace("{uuid}", id.toString());
             if (line.startsWith("/")) line = line.substring(1);
             try {
                 srv.getCommands().performPrefixedCommand(srv.createCommandSourceStack().withSuppressedOutput(), line);
@@ -996,6 +1015,13 @@ public final class TournamentManager {
                 DuelsLdMod.LOGGER.error("[Duels] Tournament {} reward command failed: /{}", t.id, line, e);
             }
         }
+        markRewarded(t, place, id);
+    }
+
+    /** Plain Mojang player names only; anything else never goes into a console command. */
+    private static final java.util.regex.Pattern SAFE_NAME = java.util.regex.Pattern.compile("[A-Za-z0-9_]{1,16}");
+
+    private static void markRewarded(Tournament t, int place, UUID id) {
         if (place == 1) {
             t.rewardGiven = true;
         } else {

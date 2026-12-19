@@ -264,6 +264,11 @@ public final class WagerManager {
         if (l.status == ListingStatus.FIGHTING) {
             return WagerResult.IN_DUEL;
         }
+        if (l.status == ListingStatus.PREPARING && readyChecks.containsKey(l.number)) {
+            // Cancelling during the ready check counts as declining it (same penalty).
+            penalize(l.author, System.currentTimeMillis());
+        }
+        // closeListing also drops the ready check / arena-queue entry and the busy marks (audit C-1).
         closeListing(l, ListingStatus.CANCELLED, "author cancelled", "cancelled");
         relistAfter.put(author.getUUID(), System.currentTimeMillis() + WagerConfig.get().relistCooldownSeconds * SECOND);
         author.sendSystemMessage(Component.translatable("duels_ld.wager.listing.cancelled_self", l.number));
@@ -423,8 +428,10 @@ public final class WagerManager {
         if (challenger == null) {
             return WagerResult.CHALLENGER_OFFLINE;
         }
-        if (isBlocked(o.challenger) || busyElsewhere(challenger) || DuelManager.isInDuel(challenger)) {
-            return WagerResult.TARGET_BUSY;
+        if (isBlocked(o.challenger) || busyElsewhere(challenger) || DuelManager.isInDuel(challenger)
+                || !challenger.isAlive() || staking.contains(o.challenger)
+                || checkOf(o.challenger) != null || inArenaQueue(o.challenger)) {
+            return WagerResult.TARGET_BUSY; // audit H-3: never two ready checks / arena waits at once
         }
         WagerConfig cfg = WagerConfig.get();
         long now = System.currentTimeMillis();
@@ -529,6 +536,9 @@ public final class WagerManager {
         check.bar.removeAllPlayers();
         Listing l = bank.listings.get(check.number);
         Offer o = bank.offers.get(check.offerId);
+        if (!stillPreparing(l, o)) {
+            return; // closed meanwhile: its stakes were already handled (audit C-1)
+        }
         freeBusy(l.author, o.challenger);
         long now = System.currentTimeMillis();
         if (authorFailed) {
@@ -569,6 +579,11 @@ public final class WagerManager {
     private static void bothReady(ReadyCheck check) {
         Listing l = bank.listings.get(check.number);
         Offer o = bank.offers.get(check.offerId);
+        if (!stillPreparing(l, o)) {
+            readyChecks.remove(check.number);
+            check.bar.removeAllPlayers();
+            return; // closed meanwhile (audit C-1)
+        }
         ServerPlayer author = online(l.author);
         ServerPlayer challenger = online(o.challenger);
         if (author == null || challenger == null) {
@@ -636,8 +651,8 @@ public final class WagerManager {
     private static boolean tryStartFight(int number) {
         Listing l = bank.listings.get(number);
         Offer o = l == null ? null : bank.offers.get(l.acceptedOffer);
-        if (l == null || o == null) {
-            arenaQueue.remove((Integer) number);
+        if (!stillPreparing(l, o)) {
+            arenaQueue.remove((Integer) number); // closed meanwhile (audit C-1)
             return true;
         }
         ServerPlayer author = online(l.author);
@@ -647,6 +662,28 @@ public final class WagerManager {
             freeBusy(l.author, o.challenger);
             bank.log(number, "A fighter went offline while waiting for an arena; stakes returned");
             closeListing(l, ListingStatus.CANCELLED, null, "offline_before_fight");
+            return true;
+        }
+        // Either fighter got into another duel or activity meanwhile (audit H-3): back to an open
+        // listing, the offer stays, nobody is penalized.
+        if (DuelManager.isInDuel(author) || DuelManager.isInDuel(challenger)
+                || busyElsewhere(author) || busyElsewhere(challenger)) {
+            arenaQueue.remove((Integer) number);
+            freeBusy(l.author, o.challenger);
+            long now = System.currentTimeMillis();
+            l.status = ListingStatus.ACTIVE;
+            l.expiresAt = now + Math.max(0, l.pausedRemaining);
+            l.pausedRemaining = -1;
+            l.acceptedOffer = 0;
+            o.status = OfferStatus.PENDING;
+            bank.log(number, "A fighter was busy elsewhere when the arena came free; back to an open listing");
+            bank.flush();
+            for (ServerPlayer p : List.of(author, challenger)) {
+                p.sendSystemMessage(Component.translatable("duels_ld.wager.arena.busy_reopened", l.number)
+                    .withStyle(ChatFormatting.YELLOW));
+            }
+            changed(l.author, o.challenger);
+            listingsChanged();
             return true;
         }
         ArenaManager.Arena arena = ArenaManager.pickArena(1);
@@ -934,6 +971,16 @@ public final class WagerManager {
      * {@code logLine} (if any) is written to the duel log first.
      */
     private static void closeListing(Listing l, ListingStatus status, @Nullable String logLine, String reason) {
+        // Nothing may go on with a closed listing: drop its ready check and arena-queue place (audit C-1).
+        ReadyCheck check = readyChecks.remove(l.number);
+        if (check != null) {
+            check.bar.removeAllPlayers();
+        }
+        boolean wasWaiting = arenaQueue.remove((Integer) l.number);
+        Offer acceptedOffer = l.acceptedOffer == 0 ? null : bank.offers.get(l.acceptedOffer);
+        if ((check != null || wasWaiting) && acceptedOffer != null) {
+            freeBusy(l.author, acceptedOffer.challenger);
+        }
         if (logLine != null) {
             bank.log(l.number, "Listing closed: " + logLine);
         }
@@ -1028,6 +1075,10 @@ public final class WagerManager {
         // 2. Items: into an online player's inventory, the rest is left for the mail.
         if (!d.itemsSplit) {
             List<ItemStack> rest = new ArrayList<>();
+            // A dead player's inventory is thrown away at respawn (no keepInventory): mail instead (audit H-4).
+            if (player != null && (!player.isAlive() || player.isRemoved() || player.hasDisconnected())) {
+                player = null;
+            }
             if (player != null) {
                 for (ItemStack stack : d.stake.copyItems()) {
                     player.getInventory().add(stack);
@@ -1476,6 +1527,12 @@ public final class WagerManager {
                     .withStyle(ChatFormatting.RED));
             }
         }
+    }
+
+    /** The listing is still waiting to fight this offer (ready check or arena wait). */
+    private static boolean stillPreparing(@Nullable Listing l, @Nullable Offer o) {
+        return l != null && o != null && l.status == ListingStatus.PREPARING && l.acceptedOffer == o.id
+            && (o.status == OfferStatus.READY_CHECK || o.status == OfferStatus.FIGHTING);
     }
 
     private static void freeBusy(UUID... players) {

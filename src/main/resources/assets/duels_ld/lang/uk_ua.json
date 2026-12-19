@@ -907,5 +907,8 @@
   "duels_ld.tournament.watch.busy.queue": "Спершу вийдіть із черги на дуель.",
   "duels_ld.tournament.watch.busy.ready_check": "У вас турнірне підтвердження готовності: спершу дайте відповідь.",
   "duels_ld.tournament.watch.busy.activity": "Ви зайняті іншою активністю (підземелля, рейд тощо).",
-  "duels_ld.tournament.watch.busy.joining": "Не можна записатися на турнір під час перегляду матчу. Спершу /duel tournament unwatch."
+  "duels_ld.tournament.watch.busy.joining": "Не можна записатися на турнір під час перегляду матчу. Спершу /duel tournament unwatch.",
+  "duels_ld.wager.arena.busy_reopened": "Дуель #%s не почалася: один із бійців зайнятий іншим. Оголошення знову відкрите, пропозиція лишається.",
+  "duels_ld.tournament.error.reward_rights": "У вас немає прав змінювати команди, монети чи предмети нагород.",
+  "duels_ld.duel.spectator.teleport_refused": "Вибувши, ви можете стежити лише за живим напарником."
 }
